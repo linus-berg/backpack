@@ -1,6 +1,8 @@
 // Copyright (c) 2022 Linus Berg. All rights reserved.
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
+using System.Diagnostics;
+using System.Net;
 using Collector.Kernel;
 using Core.Kernel;
 using Core.Kernel.Messages;
@@ -9,7 +11,11 @@ using MassTransit;
 namespace Collector.Huggingface;
 
 /// <summary>
-///   Consumer for Hugging Face file collection requests (<c>hf://</c>).
+///   Consumer for Hugging Face file collection requests (<c>hf://</c>). Every
+///   outcome is logged: failures that may pass are thrown as an
+///   <see cref="Core.Kernel.Exceptions.ArtifactTransientException" /> so the
+///   request is retried; refusals that won't change (401, 403, 404, ...) are
+///   logged as warnings and the request ends.
 /// </summary>
 public class Consumer : ICollector {
   private readonly bool delta_;
@@ -54,16 +60,39 @@ public class Consumer : ICollector {
     using HttpClient client =
       http_client_factory_.CreateClient("fetch-client");
     RemoteFile rf = new(client, location, fs_);
-    RemoteFile.Outcome outcome = await rf.Get(fp, context.CancellationToken);
-    if (outcome == RemoteFile.Outcome.INVALID_LOCATION) {
-      logger_.LogError(
-        "Not collected: {Location} names no file of the model in its modelId",
-        location
-      );
-      return;
+    Stopwatch clock = Stopwatch.StartNew();
+    RemoteFile.Result result = await rf.Get(fp, context.CancellationToken);
+    switch (result.outcome) {
+      case RemoteFile.Outcome.INVALID_LOCATION:
+        logger_.LogError(
+          "Not collected: {Location} names no file of the model in its modelId",
+          location
+        );
+        return;
+      case RemoteFile.Outcome.NOT_AVAILABLE:
+        logger_.LogWarning(
+          "Not collected: {Location} answered {Status} {StatusCode}{Hint}. Not retried",
+          location,
+          (int?)result.status,
+          result.status,
+          Hint(result.status)
+        );
+        return;
+      case RemoteFile.Outcome.STORED:
+        logger_.LogInformation(
+          "Collected {Location} to {Path} ({Size} in {Elapsed} ms)",
+          location,
+          fp,
+          result.size is { } size ? $"{size:N0} bytes" : "size unknown",
+          clock.ElapsedMilliseconds
+        );
+        break;
+      case RemoteFile.Outcome.UP_TO_DATE:
+        logger_.LogDebug("Skipped {Location}: {Path} is up to date", location, fp);
+        break;
     }
 
-    if (delta_ && NeedsDeltaLink(outcome, context)) {
+    if (delta_ && NeedsDeltaLink(result.outcome, context)) {
       /* The storage pipeline retries the upload, so the artifact should be in
          place by now. It is confirmed anyway, because a link to a key that is
          not in the bucket is worse than no link at all.
@@ -85,6 +114,24 @@ public class Consumer : ICollector {
         );
       }
     }
+  }
+
+  /// <summary>
+  ///   What to do about a refusal, for the statuses that have a usual cause.
+  /// </summary>
+  private static string Hint(HttpStatusCode? status) {
+    bool has_token =
+      !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("BP_HF_TOKEN"));
+    return status switch {
+      HttpStatusCode.Unauthorized when has_token =>
+        ": BP_HF_TOKEN was refused; check that it is valid",
+      HttpStatusCode.Unauthorized =>
+        ": the model is gated or private, and BP_HF_TOKEN is not set",
+      HttpStatusCode.Forbidden =>
+        ": the token's account has no access; accept the model's terms on huggingface.co, or check the token's permissions",
+      HttpStatusCode.NotFound => ": the file or the revision doesn't exist",
+      _ => ""
+    };
   }
 
   /// <summary>

@@ -29,13 +29,16 @@ model in its modelId`) and nothing is requested.
 ## How a request is handled
 
 1. Key: `<module>/<host><path>` of the location (query string dropped).
-2. `HEAD` the resolve URL. A non-2xx response ends the request silently.
+2. `HEAD` the resolve URL. An error answer is handled as described under
+   [Failure behaviour](#failure-behaviour).
 3. The remote ETag is the `ETag` header (quotes removed), or `X-Linked-Etag` if there is
-   no `ETag`.
+   no `ETag`. With neither, step 4 is skipped and the file is downloaded.
 4. If the object exists and its `x-hf-etag` metadata equals the remote ETag, the download
-   is skipped.
-5. Otherwise `GET` the file (non-2xx ends the request silently), copy it to a temp file,
-   and upload it with the metadata `x-amz-meta-x-hf-etag`, replacing the old object.
+   is skipped (logged at Debug: `Skipped <location>: <key> is up to date`).
+5. Otherwise `GET` the file, copy it to a temp file, and upload it with the metadata
+   `x-amz-meta-x-hf-etag`, replacing the old object (`Collected <location> to <key>
+   (<size> in <ms> ms)`). If no data arrives for 2 minutes in the middle of the body, the
+   download is abandoned and retried.
 6. If `BP_COLLECTOR_HTTP_DELTA` is `true` and step 5 stored the file, a delta link is
    written (after checking that the object exists). A file that step 4 found up to date
    gets no link, so a new commit or a validation adds only the changed files to the delta,
@@ -74,13 +77,17 @@ must be able to write to the temp directory.
 
 ## Failure behaviour
 
+Failures that may pass are thrown with a type that says what failed, and retried by the
+endpoint's policy (see `ConfigureRetrying` in Core.Kernel). Nothing partial is ever stored.
+
 | Situation | Result |
 |-----------|--------|
-| Non-2xx on `HEAD` or `GET` (404, 401 for gated models, 429) | Request completes, nothing stored, nothing logged. |
-| `HEAD` response has neither `ETag` nor `X-Linked-Etag` | Exception; message faulted and discarded. |
+| 429, or 503 with `Retry-After` | `ArtifactRateLimitedException`: redelivered after 5, 15 and 30 minutes. |
+| 425 or 5xx; connection, DNS, TLS or proxy error; a body that ends early | `ArtifactUpstreamException`: 5 immediate retries, then redelivered after 5, 15 and 30 minutes. |
+| 408; no headers within 100 s (.NET default); no data for 2 minutes in the middle of the body | `ArtifactTimeoutException`: retried like the above. |
+| 401, 403, 404 and other 4xx | Warning `Not collected: <location> answered <status>…. Not retried`, with a hint for 401 (gated or private model, `BP_HF_TOKEN` missing or refused), 403 (the model's terms not accepted) and 404. |
 | The location doesn't start with its `modelId` | Error logged, nothing requested or stored. |
-| Connection error, no headers within 100 s (.NET default) | Message faulted and discarded. |
-| S3 error | Retried by the storage policy, then faulted and discarded. |
+| S3 error | Waited out for up to 10 minutes, then redelivered every 15 minutes for a day (see [Collector.Kernel](../Collector.Kernel/README.md#uploads-and-retries)). |
 
 ## Limitations
 
@@ -95,4 +102,4 @@ must be able to write to the temp directory.
   link is written, the file gets no delta link until it changes.
 - Files are copied to the temp directory before upload; model weights may need tens of
   GB of temp space per concurrent download.
-- Once headers have arrived, the body download has no time limit.
+- A download that keeps receiving data, however slowly, has no overall time limit.
