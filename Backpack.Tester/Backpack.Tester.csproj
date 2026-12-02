@@ -30,6 +30,14 @@
     </ItemGroup>
 
     <ItemGroup>
+        <!-- The collectors' AWSSDK.S3 (Collector.Kernel) needs AWSSDK.Core 4.x, while
+             MongoDB.Driver 2.30 depends on AWSSDK.SecurityToken 3.7, which asks for
+             AWSSDK.Core 3.x. The .NET 8 SDK refuses that conflict (NU1107), so 4.x is
+             chosen here, as newer SDKs do on their own (warning NU1608). The MongoDB
+             driver only uses AWSSDK.SecurityToken for MONGODB-AWS authentication, which
+             Backpack doesn't use; MongoDB.Driver 3.x drops the dependency. Keep in step
+             with AWSSDK.S3. -->
+        <PackageReference Include="AWSSDK.Core" Version="4.1.1.3"/>
         <PackageReference Include="StackExchange.Redis" Version="2.13.17"/>
     </ItemGroup>
 

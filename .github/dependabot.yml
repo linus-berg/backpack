@@ -14,6 +14,10 @@ updates:
       # same version: the driver calls Bson APIs that change between them.
       mongodb:
         patterns: ["MongoDB.*"]
+      # AWSSDK.S3 (Collector.Kernel) and the AWSSDK.Core pins in Integration.API
+      # and Backpack.Tester must move together, or the pin downgrades Core.
+      aws-sdk:
+        patterns: ["AWSSDK.*"]
       nuget-minor-and-patch:
         update-types: [minor, patch]
     ignore:
