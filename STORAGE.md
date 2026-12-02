@@ -79,9 +79,10 @@ that module on that day, which is what an incremental transfer across the air ga
 Delta links are written by Collector.Http and Collector.Huggingface (unless
 `BP_COLLECTOR_HTTP_DELTA` is `false`), Collector.Git and Collector.DockerArchive.
 Collector.Http writes a link only after confirming the file is in the bucket.
-Collector.Huggingface currently also writes links for files that were already up to date,
-so its delta folders can list unchanged files. Delta objects are never removed by
-Backpack; expire them with a bucket lifecycle rule if you don't need them.
+Collector.Huggingface links only files it downloaded, not ones it found up to date
+(except when a message is handled again, in case its first attempt stored the file but
+not the link). Delta objects are never removed by Backpack; expire them with a bucket
+lifecycle rule if you don't need them.
 
 ## Consuming the mirror
 

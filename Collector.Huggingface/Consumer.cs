@@ -9,7 +9,7 @@ using MassTransit;
 namespace Collector.Huggingface;
 
 /// <summary>
-///   Consumer for HTTP artifact collection requests.
+///   Consumer for Hugging Face file collection requests (<c>hf://</c>).
 /// </summary>
 public class Consumer : ICollector {
   private readonly bool delta_;
@@ -54,7 +54,16 @@ public class Consumer : ICollector {
     using HttpClient client =
       http_client_factory_.CreateClient("fetch-client");
     RemoteFile rf = new(client, location, fs_);
-    if (await rf.Get(fp, context.CancellationToken) && delta_) {
+    RemoteFile.Outcome outcome = await rf.Get(fp, context.CancellationToken);
+    if (outcome == RemoteFile.Outcome.INVALID_LOCATION) {
+      logger_.LogError(
+        "Not collected: {Location} names no file of the model in its modelId",
+        location
+      );
+      return;
+    }
+
+    if (delta_ && NeedsDeltaLink(outcome, context)) {
       /* The storage pipeline retries the upload, so the artifact should be in
          place by now. It is confirmed anyway, because a link to a key that is
          not in the bucket is worse than no link at all.
@@ -76,5 +85,28 @@ public class Consumer : ICollector {
         );
       }
     }
+  }
+
+  /// <summary>
+  ///   Whether the file gets a delta link. Only a downloaded file does, so
+  ///   that a transfer carries what changed rather than the whole model again
+  ///   after every new commit or validation. A file found up to date is linked
+  ///   only when this message is being handled again (a retry, a redelivery,
+  ///   or RabbitMQ delivering it once more after a restart): the attempt that
+  ///   stored the file may have failed before it wrote the link, and without
+  ///   one the file would never be transferred.
+  /// </summary>
+  /// <param name="outcome">What was done with the file.</param>
+  /// <param name="context">The message being handled.</param>
+  /// <returns>True when the file is to be linked.</returns>
+  private static bool NeedsDeltaLink(RemoteFile.Outcome outcome,
+                                     ConsumeContext context) {
+    return outcome switch {
+      RemoteFile.Outcome.STORED => true,
+      RemoteFile.Outcome.UP_TO_DATE => context.GetRetryAttempt() > 0 ||
+                                       context.GetRedeliveryCount() > 0 ||
+                                       context.ReceiveContext.Redelivered,
+      _ => false
+    };
   }
 }

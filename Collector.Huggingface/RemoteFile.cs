@@ -8,6 +8,32 @@ namespace Collector.Huggingface;
 ///   Represents a remote file accessible via HuggingFace protocol.
 /// </summary>
 public class RemoteFile {
+  /// <summary>
+  ///   What <see cref="Get" /> did with the file.
+  /// </summary>
+  public enum Outcome {
+    /// <summary>
+    ///   Downloaded and stored: the key was empty, or held other content.
+    /// </summary>
+    STORED,
+
+    /// <summary>
+    ///   The stored object already has the remote ETag; nothing was downloaded.
+    /// </summary>
+    UP_TO_DATE,
+
+    /// <summary>
+    ///   Hugging Face answered the HEAD or GET with an error; nothing stored.
+    /// </summary>
+    NOT_AVAILABLE,
+
+    /// <summary>
+    ///   The location's path doesn't start with its model id, so it names no
+    ///   file of that model; nothing was requested.
+    /// </summary>
+    INVALID_LOCATION
+  }
+
   private const string C_HF_RESOLVE_URL_ =
     "https://huggingface.co/{0}/resolve/{1}/{2}";
 
@@ -32,15 +58,15 @@ public class RemoteFile {
   /// </summary>
   /// <param name="path">The path where the file should be saved.</param>
   /// <param name="token">The cancellation token.</param>
-  /// <returns>
-  ///   A task that represents the asynchronous operation. The task result indicates whether the file was successfully
-  ///   retrieved.
-  /// </returns>
-  public async Task<bool> Get(string path, CancellationToken token = default) {
+  /// <returns>What was done with the file.</returns>
+  public async Task<Outcome> Get(string path, CancellationToken token = default) {
     Uri uri = new(url_);
     string revision = GetQueryParam(uri, "revision") ?? "main";
     string model_id = GetQueryParam(uri, "modelId") ?? GetModelIdFallback(uri);
-    string filename = GetFilename(uri, model_id);
+    string? filename = GetFilename(uri, model_id);
+    if (filename == null) {
+      return Outcome.INVALID_LOCATION;
+    }
 
     string hf_url = string.Format(C_HF_RESOLVE_URL_, model_id, revision, filename);
 
@@ -50,7 +76,7 @@ public class RemoteFile {
       await client_.SendAsync(head_request, token);
 
     if (!head_response.IsSuccessStatusCode) {
-      return false;
+      return Outcome.NOT_AVAILABLE;
     }
 
     string? remote_etag = head_response.Headers.ETag?.Tag?.Trim('"');
@@ -66,7 +92,7 @@ public class RemoteFile {
     if (local_info != null && !string.IsNullOrEmpty(remote_etag)) {
       if (local_info.metadata.TryGetValue("x-hf-etag", out string? hf_etag) && 
           hf_etag == remote_etag) {
-        return true; // Already up to date
+        return Outcome.UP_TO_DATE;
       }
     }
 
@@ -78,7 +104,7 @@ public class RemoteFile {
         token
       );
     if (!response.IsSuccessStatusCode) {
-      return false;
+      return Outcome.NOT_AVAILABLE;
     }
 
     /* Nothing is deleted on failure. PutFile buffers the whole body before it
@@ -99,7 +125,7 @@ public class RemoteFile {
       throw new HttpRequestException($"{hf_url} failed to collect.");
     }
 
-    return result;
+    return Outcome.STORED;
   }
 
   private string? GetQueryParam(Uri uri, string name) {
@@ -119,21 +145,29 @@ public class RemoteFile {
     return Uri.UnescapeDataString(value);
   }
 
-  private string GetFilename(Uri uri, string model_id) {
-    // The storage path is Host + LocalPath
-    // modelId can be "org/repo" or "repo"
-    // Example: hf://org/repo/path/to/file?modelId=org/repo
-    // Host: org, Path: /repo/path/to/file
-    // Combined: org/repo/path/to/file
-    // If we remove "org/repo/" from the start, we get "path/to/file"
-
+  /// <summary>
+  ///   The file's path in the repository: the location's host and path
+  ///   without the model id, e.g. <c>1_Pooling/config.json</c> for
+  ///   <c>hf://BAAI/bge-small-en-v1.5/1_Pooling/config.json?modelId=BAAI/bge-small-en-v1.5</c>.
+  ///   .NET lower-cases the host (the organisation, <c>baai</c>) but keeps the
+  ///   case of the path, so the model id is matched ignoring case.
+  /// </summary>
+  /// <param name="uri">The location.</param>
+  /// <param name="model_id">The model id, e.g. <c>BAAI/bge-small-en-v1.5</c>.</param>
+  /// <returns>
+  ///   Null when the location doesn't start with the model id. Guessing the
+  ///   file then (e.g. by its name alone) would fetch, and store, another
+  ///   file of the model.
+  /// </returns>
+  private static string? GetFilename(Uri uri, string model_id) {
     string combined = $"{uri.Host}{uri.LocalPath}";
-    if (combined.StartsWith(model_id, StringComparison.Ordinal)) {
-      string filename = combined.Substring(model_id.Length);
-      return filename.TrimStart('/');
+    string prefix = $"{model_id.TrimEnd('/')}/";
+    if (!combined.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+        combined.Length == prefix.Length) {
+      return null;
     }
 
-    return Path.GetFileName(uri.LocalPath);
+    return combined.Substring(prefix.Length);
   }
 
   private string GetModelIdFallback(Uri uri) {

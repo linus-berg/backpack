@@ -21,7 +21,10 @@ hf://moonshotai/Kimi-K2-Instruct/config.json?revision=<sha>&modelId=moonshotai/K
 
 The collector fetches `https://huggingface.co/<modelId>/resolve/<revision>/<file path>`.
 Without `revision` it uses `main`; without `modelId` it uses the host plus the first path
-segment.
+segment. The file path is the location's host and path with the model id removed from the
+front, compared ignoring case (.NET lower-cases the host). A location that doesn't start
+with its model id is logged as an error (`Not collected: <location> names no file of the
+model in its modelId`) and nothing is requested.
 
 ## How a request is handled
 
@@ -33,8 +36,12 @@ segment.
    is skipped.
 5. Otherwise `GET` the file (non-2xx ends the request silently), copy it to a temp file,
    and upload it with the metadata `x-amz-meta-x-hf-etag`, replacing the old object.
-6. If `BP_COLLECTOR_HTTP_DELTA` is `true` and the object exists, a delta link is written.
-   This also happens when step 4 skipped the download.
+6. If `BP_COLLECTOR_HTTP_DELTA` is `true` and step 5 stored the file, a delta link is
+   written (after checking that the object exists). A file that step 4 found up to date
+   gets no link, so a new commit or a validation adds only the changed files to the delta,
+   unless the message is being handled again (a retry, a redelivery, or RabbitMQ
+   delivering it once more after a restart): the attempt that stored the file may have
+   failed before it wrote the link.
 
 The `force` flag is ignored.
 
@@ -71,6 +78,7 @@ must be able to write to the temp directory.
 |-----------|--------|
 | Non-2xx on `HEAD` or `GET` (404, 401 for gated models, 429) | Request completes, nothing stored, nothing logged. |
 | `HEAD` response has neither `ETag` nor `X-Linked-Etag` | Exception; message faulted and discarded. |
+| The location doesn't start with its `modelId` | Error logged, nothing requested or stored. |
 | Connection error, no headers within 100 s (.NET default) | Message faulted and discarded. |
 | S3 error | Retried by the storage policy, then faulted and discarded. |
 
@@ -78,10 +86,13 @@ must be able to write to the temp directory.
 
 - .NET lower-cases the host part of the URI. For organisations with capital letters
   (`Qwen/Qwen2-7B`) the key uses the lower-cased name (`huggingface/qwen/Qwen2-7B/...`).
-  Worse, the file path is then derived from only the last path segment, so files in
-  sub-directories (`figures/logo.png`) are requested at the wrong URL, get a 404 and
-  are silently skipped. Top-level files are unaffected.
-- A delta link is written on every run, including for unchanged files.
+- Before this was fixed, files in sub-directories of such organisations were requested by
+  their file name alone: they were skipped (404), or stored with the content of the
+  model's top-level file of the same name (`1_Pooling/config.json` holding `config.json`).
+  A validation of the Hugging Face artifacts repairs them: their stored ETag doesn't match,
+  so they are downloaded again and linked.
+- If the message of an attempt that stored a file is lost (not redelivered) before the
+  link is written, the file gets no delta link until it changes.
 - Files are copied to the temp directory before upload; model weights may need tens of
   GB of temp space per concurrent download.
 - Once headers have arrived, the body download has no time limit.
