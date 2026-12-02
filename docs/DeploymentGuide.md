@@ -9,7 +9,7 @@ collectors their files need.
 | Component | Used by | Notes |
 |-----------|---------|-------|
 | RabbitMQ | every service | Needs the **management plugin** (Status page, queue purge) and the **delayed message exchange plugin** (delayed redelivery of timed-out messages). The `masstransit/rabbitmq` image has both. Queues are created by the services; vhost `/`. |
-| MongoDB | API, gateway, scheduler | Database `backpack`, created on first write. |
+| MongoDB | API, gateway, scheduler | 4.4 or newer (the .NET driver 3.14 requires it). Database `backpack`, created on first write. |
 | Redis | API, gateway, scheduler | Holds the per-ingest dependency context; nothing in it needs a backup. |
 | S3-compatible storage | collectors | MinIO, SeaweedFS, Ceph, AWS S3, ... The bucket is created on first use if the key may do so. |
 | Container registry | Collector.Container | Only if you mirror container images as images: they are copied into this registry (`BP_COLLECTOR_CONTAINER_REGISTRY`). Collector.DockerArchive stores images as tarballs in S3 instead. |
