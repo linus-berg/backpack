@@ -2,21 +2,23 @@
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 using System.Buffers;
+using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Text.RegularExpressions;
-using Collector.Kernel.Storage.Common;
-using Collector.Kernel.Storage.Minio;
+using Amazon.Runtime;
+using Amazon.S3;
+using Collector.Kernel.Storage;
 using Core.Kernel;
 using Core.Kernel.Exceptions;
 using Microsoft.Extensions.Logging;
-using Minio.Exceptions;
 using Polly;
 using Polly.Registry;
 
 namespace Collector.Kernel;
 
 /// <summary>
-///   Provides high-level file system operations abstraction using a Minio storage backend.
+///   Stores collected files in the S3 bucket (<see cref="S3Storage" />).
 ///   When S3 fails, a storage call keeps trying for up to 10 minutes, so a
 ///   collector whose consumers all wait on storage stops taking messages and
 ///   the rest stay in its queue; once S3 answers again they carry on. After
@@ -34,16 +36,16 @@ public class FileSystem {
     Configuration.GetBackpackVariable(CoreVariables.BP_COLLECTOR_DIRECTORY);
 
   private readonly ILogger<FileSystem> logger_;
-  private readonly MinioStorage storage_backend_;
+  private readonly S3Storage storage_backend_;
   private readonly ResiliencePipeline<bool> storage_pipeline_;
 
   /// <summary>
   ///   Initializes a new instance of the <see cref="FileSystem" /> class.
   /// </summary>
-  /// <param name="storage_backend">The Minio storage backend to use.</param>
+  /// <param name="storage_backend">The bucket to store in.</param>
   /// <param name="polly">The resilience pipeline provider.</param>
   /// <param name="logger">Logger.</param>
-  public FileSystem(MinioStorage storage_backend,
+  public FileSystem(S3Storage storage_backend,
                     ResiliencePipelineProvider<string> polly,
                     ILogger<FileSystem> logger) {
     storage_backend_ = storage_backend;
@@ -61,68 +63,6 @@ public class FileSystem {
   }
 
   /// <summary>
-  ///   Retrieves a list of files matching the specified search pattern.
-  /// </summary>
-  /// <param name="search_pattern">The pattern to match files against.</param>
-  /// <returns>A collection of matching file specifications.</returns>
-  public async Task<IReadOnlyCollection<FileSpec>> GetFileList(
-    string search_pattern) {
-    return await Storage("listing", search_pattern, () => storage_backend_.GetFileListAsync(search_pattern));
-  }
-
-  /// <summary>
-  ///   Retrieves a paged list of files matching the specified search pattern.
-  /// </summary>
-  /// <param name="search_pattern">The pattern to match files against.</param>
-  /// <param name="page_size">The maximum number of files per page.</param>
-  /// <returns>A paged result of matching file specifications.</returns>
-  public async Task<PagedFileListResult> GetPagedFileList(
-    string search_pattern, int page_size = 10000) {
-    return await Storage(
-             "listing",
-             search_pattern,
-             () => storage_backend_.GetPagedFileListAsync(page_size, search_pattern)
-           );
-  }
-
-  /// <summary>
-  ///   Deletes the file at the specified path.
-  /// </summary>
-  /// <param name="path">The path of the file to delete.</param>
-  /// <returns>True if the file was deleted; otherwise, false.</returns>
-  public async Task<bool> Delete(string path) {
-    return await Storage("deleting", path, () => storage_backend_.DeleteFileAsync(path));
-  }
-
-  /// <summary>
-  ///   Renames or moves a file from one path to another.
-  /// </summary>
-  /// <param name="a">The source path.</param>
-  /// <param name="b">The destination path.</param>
-  /// <returns>True if the rename was successful; otherwise, false.</returns>
-  public async Task<bool> Rename(string a, string b) {
-    return await Storage("renaming", a, () => storage_backend_.RenameFileAsync(a, b));
-  }
-
-  /// <summary>
-  ///   Opens a stream for reading the file at the specified path.
-  /// </summary>
-  /// <param name="path">The path of the file to read.</param>
-  /// <returns>A stream for reading the file.</returns>
-  public async Task<Stream> GetStream(string path) {
-    return await Storage("reading", path, () => storage_backend_.GetFileStreamAsync(path, StreamMode.READ));
-  }
-
-  /// <summary>
-  ///   Reads the entire content of a file as a string.
-  /// </summary>
-  /// <param name="path">The path of the file to read.</param>
-  /// <returns>The string content of the file.</returns>
-  public async Task<string> GetString(string path) {
-    return await Storage("reading", path, () => storage_backend_.GetFileContentsAsync(path));
-  }
-
-  /// <summary>
   ///   Writes a string to a file at the specified path.
   /// </summary>
   /// <param name="path">The path where the string will be written.</param>
@@ -132,19 +72,8 @@ public class FileSystem {
   public async Task<bool> PutString(string path, string content,
                                    IDictionary<string, string>? metadata =
                                      null) {
-    return await Storage(
-             "writing",
-             path,
-             () => storage_pipeline_.ExecuteAsync(
-               static async (state, _) =>
-                 await state.storage_backend_.SaveFileAsync(
-                   state.path,
-                   state.content,
-                   state.metadata
-                 ),
-               (storage_backend_, path, content, metadata)
-             ).AsTask()
-           );
+    using MemoryStream stream = new(Encoding.UTF8.GetBytes(content));
+    return await PutFile(path, stream, metadata);
   }
 
   /// <summary>
@@ -274,13 +203,12 @@ public class FileSystem {
   }
 
   private static bool IsStorageFailure(Exception e) {
-    return e is not (ArtifactStorageException or ObjectNotFoundException
-             or BucketNotFoundException) &&
-           (e is MinioException or HttpRequestException or IOException
-              or SocketException or TimeoutException or TaskCanceledException ||
-            /* The Minio client reports some S3 errors this way, e.g.
-               "Bucket already owned by you (Parameter 'response')". */
-            e is ArgumentException { Source: "Minio" });
+    return e is not ArtifactStorageException &&
+           /* A key or bucket that doesn't exist is an answer, not a failure. */
+           e is not AmazonS3Exception { StatusCode: HttpStatusCode.NotFound } &&
+           e is AmazonServiceException or AmazonClientException
+             or HttpRequestException or IOException or SocketException
+             or TimeoutException or TaskCanceledException;
   }
 
 
@@ -314,7 +242,7 @@ public class FileSystem {
     string link = Path.Join(daily_deposit, location);
     /* The backend normalizes every key it writes, so the recorded target has to
        be normalized identically or it names a key that does not exist. */
-    string target = MinioStorage.NormalizePath(
+    string target = S3Storage.NormalizePath(
       artifact_path ?? GetArtifactPath(module, uri_str)
     );
     return await CreateS3Link(link, target);

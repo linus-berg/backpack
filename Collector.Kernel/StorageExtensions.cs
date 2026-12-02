@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Linus Berg. All rights reserved.
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-using Collector.Kernel.Storage.Minio;
+using Collector.Kernel.Storage;
 using Core.Kernel;
 using Core.Kernel.Health;
 using Microsoft.Extensions.DependencyInjection;
@@ -37,7 +37,7 @@ public static class StorageExtensions {
   }
 
   /// <summary>
-  ///   Registers <see cref="MinioStorage" /> for the BP_S3_* settings and the
+  ///   Registers <see cref="S3Storage" /> for the BP_S3_* settings and the
   ///   <c>s3</c> health check. Reads the settings now, so a missing variable
   ///   fails while the host is built.
   /// </summary>
@@ -52,29 +52,21 @@ public static class StorageExtensions {
     this IServiceCollection services,
     HealthStatus failure_status,
     bool auto_create_bucket) {
-    MinioConnectionBuilder connection = new();
-
-    connection.region =
-      Configuration.GetBackpackVariable(CoreVariables.BP_S3_REGION);
-    connection.access_key =
-      Configuration.GetBackpackVariable(CoreVariables.BP_S3_ACCESS_KEY);
-    connection.secret_key =
-      Configuration.GetBackpackVariable(CoreVariables.BP_S3_SECRET_KEY);
-    connection.end_point =
-      Configuration.GetBackpackVariable(CoreVariables.BP_S3_ENDPOINT);
-    connection.bucket =
-      Configuration.GetBackpackVariable(CoreVariables.BP_S3_BUCKET);
-
-    bool tracing = bool.Parse(
-      Configuration.GetBackpackVariable(CoreVariables.BP_S3_TRACING)
-    );
-    MinioStorageOptions minio_options = new() {
+    S3StorageOptions options = new() {
+      region = Configuration.GetBackpackVariable(CoreVariables.BP_S3_REGION),
+      access_key =
+        Configuration.GetBackpackVariable(CoreVariables.BP_S3_ACCESS_KEY),
+      secret_key =
+        Configuration.GetBackpackVariable(CoreVariables.BP_S3_SECRET_KEY),
+      endpoint = Configuration.GetBackpackVariable(CoreVariables.BP_S3_ENDPOINT),
+      bucket = Configuration.GetBackpackVariable(CoreVariables.BP_S3_BUCKET),
       auto_create_bucket = auto_create_bucket,
-      connection_string = connection.ToString(),
-      tracing = tracing
+      tracing = bool.Parse(
+        Configuration.GetBackpackVariable(CoreVariables.BP_S3_TRACING)
+      )
     };
-    services.AddSingleton(minio_options);
-    services.AddSingleton<MinioStorage>();
+    services.AddSingleton(options);
+    services.AddSingleton<S3Storage>();
     services.AddHealthChecks()
             .AddCheck<S3HealthCheck>(
               "s3",

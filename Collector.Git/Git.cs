@@ -4,7 +4,7 @@
 using System.Collections.Concurrent;
 using Collector.Kernel;
 using Core.Kernel;
-using Minio.Exceptions;
+using Core.Kernel.Exceptions;
 using Polly;
 using Polly.Registry;
 
@@ -340,7 +340,7 @@ public class Git {
 
     /* If S3 upload failed */
     if (!success) {
-      throw new MinioException($"Failed to upload {bundle_file_path}");
+      throw new ArtifactStorageException($"Failed to upload {bundle_file_path}");
     }
 
     return success;

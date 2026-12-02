@@ -24,8 +24,8 @@ is unreachable or rejects the credentials.
 | `BP_S3_ACCESS_KEY`       | none     | Required. |
 | `BP_S3_SECRET_KEY`       | none     | Required. |
 | `BP_S3_BUCKET`           | none     | Required. Created if missing (checked once per process, on the first storage call; concurrent calls wait for that check, and a bucket another replica created at the same moment counts as created). |
-| `BP_S3_REGION`           | none     | Required, but may be empty; an empty value is not passed to the client. |
-| `BP_S3_TRACING`          | `false`  | Parsed with `bool.Parse`, so anything but `true`/`false` stops the service at startup. `true` prints every S3 request and response body to stdout. |
+| `BP_S3_REGION`           | none     | Required, but may be empty. Requests are signed for it, and a bucket created here is created in it. When empty, AWS endpoints (`*.amazonaws.com`) use the region named in their host name (`s3.amazonaws.com` is `us-east-1`) and other servers get `us-east-1`; on AWS, set it to the bucket's region. |
+| `BP_S3_TRACING`          | `false`  | Parsed with `bool.Parse`, so anything but `true`/`false` stops the service at startup. `true` prints every S3 request (headers without the signature) and its status to stdout, plus the response body of errors. |
 | `BP_COLLECTOR_DIRECTORY` | `/data/` | Local working directory. `GetModuleDir(name)` returns `<dir>/<name>`. Only Collector.Git and Collector.DockerArchive use it. |
 
 ## Object keys
@@ -73,6 +73,9 @@ delta/npm/2026_10_31/registry.npmjs.org/@babel/core/core-7.0.0.tgz
   that ends early) are thrown as they are; errors writing the temp file (a full disk)
   become `ArtifactStorageException`.
 - An upload replaces whatever is at the key; the new object appears only once the upload
-  has completed.
+  has completed. Files of 16 MiB or more go up as a multipart upload; metadata (such as
+  Collector.Huggingface's `X-HF-ETag`) is sent only with the request that starts it, as
+  AWS S3 rejects metadata on the parts.
 - `Exists` is false only when S3 reports the key or bucket as missing; connection or
-  permission errors are handled as above. `GetFileInfo` returns null on any error.
+  permission errors are handled as above. The same goes for `GetFileInfo`, which returns
+  null only for a missing key or bucket.

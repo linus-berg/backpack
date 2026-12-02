@@ -1,6 +1,6 @@
 using System.Net;
 using Collector.Kernel;
-using Collector.Kernel.Storage.Common;
+using Collector.Kernel.Storage;
 
 namespace Collector.Huggingface;
 

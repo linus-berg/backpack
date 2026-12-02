@@ -3,7 +3,7 @@
 Collectors write everything they collect to one S3-compatible bucket (`BP_S3_BUCKET`), in a
 layout derived from the URL each file came from. Collector.Container is the exception: it
 copies images into a container registry instead. The shared code is
-`Collector.Kernel/FileSystem.cs` and `Collector.Kernel/Storage/Minio/MinioStorage.cs`.
+`Collector.Kernel/FileSystem.cs` and `Collector.Kernel/Storage/S3Storage.cs`.
 
 ## Object keys
 

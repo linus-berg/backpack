@@ -71,7 +71,7 @@ Collector.DockerArchive store artifacts in S3-compatible storage.
 | `BP_S3_SECRET_KEY` | —       | **Required.** |
 | `BP_S3_BUCKET`     | —       | **Required.** Created on first use if it doesn't exist and the key is allowed to create it. |
 | `BP_S3_REGION`     | —       | **Required**, even if your storage ignores regions. An empty value is accepted. |
-| `BP_S3_TRACING`    | `false` | `true` logs every S3 request and response (very verbose). |
+| `BP_S3_TRACING`    | `false` | `true` logs every S3 request and its response status, plus the body of error responses (very verbose). |
 
 Uploads whose source can't be rewound (HTTP response bodies, for example) are first
 buffered in full in the system temp directory (`TMPDIR`, usually `/tmp`), so collectors

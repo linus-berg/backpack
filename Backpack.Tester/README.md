@@ -24,7 +24,7 @@ The launch profile (`Properties/launchSettings.json`) sets `BP_S3_*` for a local
 | `TerraformTest` | Placeholder; the body is commented out. | S3 variables |
 | `GitTest` | Mirrors `git://github.com/linus-berg/ATM.Npm` with `Collector.Git` and uploads the bundle. | S3, `git` binary |
 | `SkopeoTest` | Lists the tags of `docker.io/amazon/aws-cli` with `Library.Skopeo`. | S3 variables, `skopeo` binary |
-| `MinioTest` | Reads the `BP_S3_*` variables and prints region, endpoint and bucket. Does not connect. | S3 variables |
+| `S3Test` | Reads the `BP_S3_*` variables and prints region, endpoint and bucket. Does not connect. | S3 variables |
 | `WebMirrorTest` | Mirrors a URL into storage with `Collector.Wget`'s `WebMirror`, with console logging at Debug. Called with a URL, not with the shared provider. | S3 |
 
 ## Configuration

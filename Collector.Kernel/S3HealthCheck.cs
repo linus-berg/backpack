@@ -1,7 +1,7 @@
 // Copyright (c) 2022 Linus Berg. All rights reserved.
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-using Collector.Kernel.Storage.Minio;
+using Collector.Kernel.Storage;
 using Core.Kernel.Health;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 
@@ -12,13 +12,13 @@ namespace Collector.Kernel;
 ///   missing bucket is only degraded: it is created on first write.
 /// </summary>
 public sealed class S3HealthCheck : IHealthCheck {
-  private readonly MinioStorage storage_;
+  private readonly S3Storage storage_;
 
   /// <summary>
   ///   Initializes a new instance of the <see cref="S3HealthCheck" /> class.
   /// </summary>
   /// <param name="storage">The collector's storage.</param>
-  public S3HealthCheck(MinioStorage storage) {
+  public S3HealthCheck(S3Storage storage) {
     storage_ = storage;
   }
 

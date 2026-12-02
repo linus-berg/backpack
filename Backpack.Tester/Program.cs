@@ -8,7 +8,7 @@ using Backpack.Tester.Tests;
 // Backpack Tester
 // ============================================================
 // Uncomment the test you want to run. Only one should be active
-// at a time. Tests that need S3/Minio require the BP_S3_*
+// at a time. Tests that need S3 require the BP_S3_*
 // environment variables to be set.
 // ============================================================
 
@@ -33,7 +33,7 @@ await HuggingFaceTest.Run(sp, hc);
 // --- Skopeo: list container tags / copy to tar ---
 // await SkopeoTest.Run(sp);
 
-// --- Minio: debug S3 connection config ---
-// await MinioTest.Run();
+// --- S3: debug S3 connection config ---
+// await S3Test.Run();
 
 Console.WriteLine("No test selected. Uncomment a test in Program.cs to run it.");

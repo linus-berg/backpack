@@ -5,7 +5,7 @@ using Collector.Kernel;
 using Library.Skopeo;
 using Library.Skopeo.Exceptions;
 using Library.Skopeo.Models;
-using Minio.Exceptions;
+using Core.Kernel.Exceptions;
 
 namespace Collector.DockerArchive;
 
@@ -100,7 +100,7 @@ public class Docker {
     stream.Close();
     /* If S3 upload failed */
     if (!success) {
-      throw new MinioException($"Failed to upload {archive.tar_path}");
+      throw new ArtifactStorageException($"Failed to upload {archive.tar_path}");
     }
 
     return success;
