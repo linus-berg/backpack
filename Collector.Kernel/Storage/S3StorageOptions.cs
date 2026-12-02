@@ -24,6 +24,12 @@ public sealed class S3StorageOptions {
   public required string secret_key { get; init; }
 
   /// <summary>
+  ///   The session token of temporary credentials (STS, SSO); empty for an
+  ///   access key of an IAM user or a self-hosted server.
+  /// </summary>
+  public string session_token { get; init; } = string.Empty;
+
+  /// <summary>
   ///   The bucket every object goes to.
   /// </summary>
   public required string bucket { get; init; }

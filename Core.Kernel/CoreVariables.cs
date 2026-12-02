@@ -73,6 +73,11 @@ public enum CoreVariables {
   BP_S3_SECRET_KEY,
 
   /// <summary>
+  ///   S3 session token, for temporary credentials (STS, SSO). Optional.
+  /// </summary>
+  BP_S3_SESSION_TOKEN,
+
+  /// <summary>
   ///   S3 region.
   /// </summary>
   BP_S3_REGION,

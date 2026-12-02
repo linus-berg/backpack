@@ -42,6 +42,8 @@ public static class Configuration {
       }, {
         CoreVariables.BP_S3_TRACING, "false"
       }, {
+        CoreVariables.BP_S3_SESSION_TOKEN, ""
+      }, {
         CoreVariables.BP_HEALTH_PORT, "8080"
       }
     };

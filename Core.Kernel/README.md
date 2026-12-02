@@ -28,6 +28,7 @@ returns the empty string, not the default.
 | `BP_OIDC_AUDIENCE` | `backpack` | OIDC client ID (Integration.API). |
 | `BP_S3_ENDPOINT`, `BP_S3_ACCESS_KEY`, `BP_S3_SECRET_KEY`, `BP_S3_BUCKET`, `BP_S3_REGION` | none | S3 storage. Required where storage is used. |
 | `BP_S3_TRACING` | `false` | S3 request tracing. |
+| `BP_S3_SESSION_TOKEN` | empty | Session token for temporary S3 credentials. |
 | `BP_COLLECTOR_DIRECTORY` | `/data/` | Local working directory of collectors. |
 | `BP_COLLECTOR_HTTP_DELTA` | `true` | Collector.Http delta links. |
 | `BP_COLLECTOR_HTTP_MODE` | `lake` | Collector.Http mode. |

@@ -58,6 +58,8 @@ public static class StorageExtensions {
         Configuration.GetBackpackVariable(CoreVariables.BP_S3_ACCESS_KEY),
       secret_key =
         Configuration.GetBackpackVariable(CoreVariables.BP_S3_SECRET_KEY),
+      session_token =
+        Configuration.GetBackpackVariable(CoreVariables.BP_S3_SESSION_TOKEN),
       endpoint = Configuration.GetBackpackVariable(CoreVariables.BP_S3_ENDPOINT),
       bucket = Configuration.GetBackpackVariable(CoreVariables.BP_S3_BUCKET),
       auto_create_bucket = auto_create_bucket,

@@ -282,10 +282,15 @@ public sealed class S3Storage : IDisposable {
       config.HttpClientFactory = new TracingHttpClientFactory();
     }
 
-    return new AmazonS3Client(
-      new BasicAWSCredentials(options.access_key, options.secret_key),
-      config
-    );
+    AWSCredentials credentials =
+      string.IsNullOrEmpty(options.session_token)
+        ? new BasicAWSCredentials(options.access_key, options.secret_key)
+        : new SessionAWSCredentials(
+          options.access_key,
+          options.secret_key,
+          options.session_token
+        );
+    return new AmazonS3Client(credentials, config);
   }
 
   /// <summary>

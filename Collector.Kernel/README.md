@@ -23,6 +23,7 @@ is unreachable or rejects the credentials.
 | `BP_S3_ENDPOINT`         | none     | Required. `https://host:port` uses TLS; `http://host:port` or a bare `host:port` uses plain HTTP. |
 | `BP_S3_ACCESS_KEY`       | none     | Required. |
 | `BP_S3_SECRET_KEY`       | none     | Required. |
+| `BP_S3_SESSION_TOKEN`    | empty    | Session token of temporary credentials (STS, SSO). Leave unset for an IAM user's access key or a self-hosted server. Temporary credentials expire and are not renewed. |
 | `BP_S3_BUCKET`           | none     | Required. Created if missing (checked once per process, on the first storage call; concurrent calls wait for that check, and a bucket another replica created at the same moment counts as created). |
 | `BP_S3_REGION`           | none     | Required, but may be empty. Requests are signed for it, and a bucket created here is created in it. When empty, AWS endpoints (`*.amazonaws.com`) use the region named in their host name (`s3.amazonaws.com` is `us-east-1`) and other servers get `us-east-1`; on AWS, set it to the bucket's region. |
 | `BP_S3_TRACING`          | `false`  | Parsed with `bool.Parse`, so anything but `true`/`false` stops the service at startup. `true` prints every S3 request (headers without the signature) and its status to stdout, plus the response body of errors. |

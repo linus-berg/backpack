@@ -69,6 +69,7 @@ Collector.DockerArchive store artifacts in S3-compatible storage.
 | `BP_S3_ENDPOINT`   | —       | **Required.** `host:port`. Prefix with `https://` for TLS; a bare `host:port` or `http://` uses plain HTTP. |
 | `BP_S3_ACCESS_KEY` | —       | **Required.** |
 | `BP_S3_SECRET_KEY` | —       | **Required.** |
+| `BP_S3_SESSION_TOKEN` | empty | Session token, for temporary credentials (STS, SSO). |
 | `BP_S3_BUCKET`     | —       | **Required.** Created on first use if it doesn't exist and the key is allowed to create it. |
 | `BP_S3_REGION`     | —       | **Required**, even if your storage ignores regions. An empty value is accepted. |
 | `BP_S3_TRACING`    | `false` | `true` logs every S3 request and its response status, plus the body of error responses (very verbose). |
