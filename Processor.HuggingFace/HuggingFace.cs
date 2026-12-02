@@ -1,6 +1,7 @@
 // Copyright (c) 2022 Linus Berg. All rights reserved.
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
+using System.Net;
 using Core.Kernel.Exceptions;
 using Core.Kernel.Models;
 using Processor.HuggingFace.Models;
@@ -27,7 +28,12 @@ public class HuggingFace : IHuggingFace {
   /// <param name="client">The optional RestClient instance.</param>
   public HuggingFace(ILogger<HuggingFace> logger, IRestClient? client = null) {
     logger_ = logger;
-    client_ = client ?? new RestClient(C_HUB_API_);
+    client_ = client ??
+              new RestClient(
+                new RestClientOptions(C_HUB_API_) {
+                  Timeout = TimeSpan.FromSeconds(60)
+                }
+              );
   }
 
   /// <summary>
@@ -35,18 +41,20 @@ public class HuggingFace : IHuggingFace {
   /// </summary>
   /// <param name="artifact">The artifact to process.</param>
   /// <returns>A task that represents the process operation, containing the updated artifact.</returns>
+  /// <exception cref="ArtifactMetadataException">
+  ///   No public model has this id, or Hugging Face's answer can't be used.
+  /// </exception>
+  /// <exception cref="ArtifactTransientException">
+  ///   Hugging Face is unreachable, slow, rate limiting or failing: retried.
+  /// </exception>
   public async Task<Artifact> ProcessArtifact(Artifact artifact) {
-    HuggingFaceModel? metadata = await GetMetadata(artifact.id);
+    HuggingFaceModel metadata = await GetMetadata(artifact.id);
     ProcessArtifactVersions(artifact, metadata);
     return artifact;
   }
 
   private void ProcessArtifactVersions(Artifact artifact,
-                                       HuggingFaceModel? metadata) {
-    if (metadata == null || string.IsNullOrEmpty(metadata.sha)) {
-      return;
-    }
-
+                                       HuggingFaceModel metadata) {
     /* HuggingFace models always replace the previous version. */
     artifact.versions.Clear();
 
@@ -68,18 +76,88 @@ public class HuggingFace : IHuggingFace {
     artifact.AddVersion(version);
   }
 
-  private async Task<HuggingFaceModel?> GetMetadata(string id) {
-    try {
-      RestRequest request = new($"models/{id}");
-      RestResponse<HuggingFaceModel> response =
-        await client_.ExecuteAsync<HuggingFaceModel>(request);
-      return response.Data;
-    } catch (TimeoutException ex) {
-      logger_.LogError("Timeout error: {Exception}", ex.ToString());
-      throw new ArtifactTimeoutException($"{id} timed out!");
-    } catch (Exception ex) {
-      logger_.LogError("Metadata error: {Exception}", ex.ToString());
-      throw new ArtifactMetadataException($"{id} metadata error!");
+  /// <summary>
+  ///   Looks the model up. RestSharp doesn't throw on HTTP errors, so every
+  ///   answer is checked here: before, an unknown model, a rate limit or a
+  ///   network failure all came back as a model without versions, and the
+  ///   preview showed an empty model instead of the problem.
+  /// </summary>
+  private async Task<HuggingFaceModel> GetMetadata(string id) {
+    RestRequest request = new($"models/{id}");
+    RestResponse<HuggingFaceModel> response =
+      await client_.ExecuteAsync<HuggingFaceModel>(request);
+    int status = (int)response.StatusCode;
+    if (status == 0) {
+      /* No HTTP answer at all. */
+      if (response.ResponseStatus == ResponseStatus.TimedOut) {
+        throw new ArtifactTimeoutException(
+          $"{id}: Hugging Face did not answer in time; retrying"
+        );
+      }
+
+      throw new ArtifactUpstreamException(
+        $"{id}: Hugging Face is unreachable ({response.ErrorMessage}); retrying",
+        response.ErrorException
+      );
     }
+
+    if (response.StatusCode == HttpStatusCode.TooManyRequests ||
+        (response.StatusCode == HttpStatusCode.ServiceUnavailable &&
+         response.GetHeaderValue("Retry-After") != null)) {
+      string? retry_after = response.GetHeaderValue("Retry-After");
+      throw new ArtifactRateLimitedException(
+        $"{id}: Hugging Face answered {status}" +
+        (retry_after != null ? $" (Retry-After: {retry_after})" : "") +
+        "; retrying later"
+      );
+    }
+
+    if (status == 408) {
+      throw new ArtifactTimeoutException(
+        $"{id}: Hugging Face answered 408; retrying"
+      );
+    }
+
+    if (status == 425 || status >= 500) {
+      throw new ArtifactUpstreamException(
+        $"{id}: Hugging Face answered {status}; retrying"
+      );
+    }
+
+    if (response.StatusCode is HttpStatusCode.Unauthorized
+                            or HttpStatusCode.NotFound) {
+      /* Hugging Face answers 401 for a model that doesn't exist as well as
+         for a private one. */
+      throw new ArtifactMetadataException(
+        $"{id}: Hugging Face has no public model with this id (HTTP {status}). " +
+        "Use the id from the model's URL, e.g. openai-community/gpt2; " +
+        "private models are not supported."
+      );
+    }
+
+    if (!response.IsSuccessStatusCode) {
+      throw new ArtifactMetadataException(
+        $"{id}: Hugging Face answered {status} {response.StatusDescription}"
+      );
+    }
+
+    if (response.ErrorException != null || response.Data == null) {
+      logger_.LogWarning(
+        "{Id}: unreadable answer from Hugging Face: {Error}",
+        id,
+        response.ErrorMessage
+      );
+      throw new ArtifactMetadataException(
+        $"{id}: Hugging Face returned an answer that couldn't be read"
+      );
+    }
+
+    if (string.IsNullOrEmpty(response.Data.sha)) {
+      throw new ArtifactMetadataException(
+        $"{id}: Hugging Face returned no commit for this model"
+      );
+    }
+
+    return response.Data;
   }
 }

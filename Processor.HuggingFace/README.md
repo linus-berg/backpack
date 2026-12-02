@@ -43,9 +43,9 @@ The processor sends one unauthenticated request: `GET https://huggingface.co/api
 
 ## Preview
 
-The preview handler runs the same lookup on a new artifact (request config ignored). Errors
-don't surface (see below), so an unknown model previews as an artifact with no versions, not
-as an error.
+The preview handler runs the same lookup on a new artifact (request config ignored). A
+failure is returned as the preview's error, e.g. `<id>: Hugging Face has no public model with
+this id (HTTP 401)` for a mistyped id or a pasted URL.
 
 ## Environment
 
@@ -56,11 +56,16 @@ as an error.
 
 ## Failure behaviour
 
-The metadata call uses RestSharp `ExecuteAsync`, which doesn't throw on HTTP errors or
-timeouts. An unknown or private model, rate limiting or a network failure yields no metadata
-or an empty `sha`. The artifact is then returned unchanged, with no error. As a result, the
-`ArtifactTimeoutException`/`ArtifactMetadataException` handlers in HuggingFace.cs:77-83 are
-not reached by HTTP failures.
+The metadata call (60 s timeout) is checked answer by answer, and the artifact is left
+unchanged whenever it fails:
+
+| Answer | Thrown | Retried |
+| :--- | :--- | :--- |
+| No answer in time; 408 | `ArtifactTimeoutException` | yes |
+| Unreachable (connection, DNS, TLS); 425, 5xx | `ArtifactUpstreamException` | yes |
+| 429, or 503 with `Retry-After` | `ArtifactRateLimitedException` | later only (redelivery) |
+| 401 or 404: no public model with this id (Hugging Face answers 401 for a model that doesn't exist, too) | `ArtifactMetadataException` | no |
+| Another 4xx, an unreadable body, or no `sha` | `ArtifactMetadataException` | no |
 
 ## Limitations
 
