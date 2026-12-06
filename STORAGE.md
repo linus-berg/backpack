@@ -26,6 +26,31 @@ copies images into a container registry instead. The shared code is
 So a bucket mirrors the upstream URL structure, grouped by ecosystem, and the same URL
 always maps to the same key.
 
+### Storage path overrides
+
+A processor can give a file a `storage_path` to store it somewhere else than its URL
+says, typically a file downloaded from a mirror or CDN that belongs where the original
+would be. The key is then `<module>/<storage_path>`, with the path used exactly as
+written (no lower-casing, no `/-/` collapsing):
+
+| Source URL | `storage_path` | Object key (processor `maven`) |
+|------------|----------------|--------------------------------|
+| `https://maven-mirror.google.com/file.txt` | `repo.maven.org/file.txt` | `maven/repo.maven.org/file.txt` |
+
+The file is still downloaded from its URL. `folder` keeps choosing the module, so the
+two can be combined. A `storage_path` must be a plain relative path: no leading `/`, no
+`\`, no empty, `.` or `..` segments, no control characters, and short enough that its
+delta link key fits in S3's 1024 bytes. A collector logs an invalid one as a warning
+and doesn't collect the file.
+
+Only Collector.Http and Collector.Huggingface apply overrides. The collectors with
+their own layout (below) log a warning and store the file at their usual place.
+
+Changing a file's `storage_path` changes its key: the file is downloaded again to the
+new key, gets a new delta link (so it is transferred again), and the object at the old
+key stays. If several files map to the same key, the first one stored wins and the
+others are skipped as already stored.
+
 ### Collectors with their own layout
 
 | Collector | Key | Notes |
@@ -69,7 +94,9 @@ delta/<module>/<yyyy_MM_dd>/<host><path>
 ```
 
 The date is the UTC day of collection, and the object's content is the key of the
-collected file. Listing `delta/<module>/<day>/` therefore gives exactly what was added to
+collected file. For a file with a [storage path override](#storage-path-overrides),
+`<host><path>` is the override, so the delta folder has the same layout as the stored
+files. Listing `delta/<module>/<day>/` therefore gives exactly what was added to
 that module on that day, which is what an incremental transfer across the air gap needs:
 
 1. List the delta objects for the days since the last transfer.

@@ -2,6 +2,7 @@
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 using Core.Kernel;
+using Core.Kernel.Extensions;
 using Core.Kernel.Messages;
 using MassTransit;
 using Polly;
@@ -14,6 +15,7 @@ namespace Collector.DockerArchive;
 /// </summary>
 public class Consumer : ICollector {
   private readonly Docker docker_;
+  private readonly ILogger<Consumer> logger_;
   private readonly ResiliencePipeline<bool> pipeline_;
 
   /// <summary>
@@ -21,14 +23,18 @@ public class Consumer : ICollector {
   /// </summary>
   /// <param name="docker">The docker collector.</param>
   /// <param name="polly">The resilience pipeline provider.</param>
-  public Consumer(Docker docker, ResiliencePipelineProvider<string> polly) {
+  /// <param name="logger">The logger.</param>
+  public Consumer(Docker docker, ResiliencePipelineProvider<string> polly,
+                  ILogger<Consumer> logger) {
     pipeline_ = polly.GetPipeline<bool>("skopeo-retry");
     docker_ = docker;
+    logger_ = logger;
   }
 
   /// <inheritdoc />
   public async Task Consume(ConsumeContext<ArtifactCollectRequest> context) {
     ArtifactCollectRequest request = context.Message;
+    logger_.WarnIfStoragePathIgnored(request);
     /* Collect if missing manifest or layers */
     await pipeline_.ExecuteAsync(
       async (state, token) =>

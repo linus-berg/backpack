@@ -233,17 +233,24 @@ public class FileSystem {
   ///   second, independent derivation that can disagree with the real key. When
   ///   omitted it falls back to <see cref="GetArtifactPath" />.
   /// </param>
+  /// <param name="storage_path">
+  ///   The file's storage path override, if any. The link is named after it,
+  ///   so the delta folder has the same layout as the stored files.
+  /// </param>
   /// <returns>True if the link was created; otherwise, false.</returns>
+  /// <exception cref="InvalidStoragePathException">
+  ///   <paramref name="storage_path" /> is set and invalid.
+  /// </exception>
   public async Task<bool> CreateDeltaLink(string module, string uri_str,
-                                          string? artifact_path = null) {
-    Uri uri = new(uri_str);
-    string location = GetDiskLocation(uri);
+                                          string? artifact_path = null,
+                                          string? storage_path = null) {
+    string location = GetLocation(module, uri_str, storage_path);
     string daily_deposit = GetDeltaDeposit(module);
     string link = Path.Join(daily_deposit, location);
     /* The backend normalizes every key it writes, so the recorded target has to
        be normalized identically or it names a key that does not exist. */
     string target = S3Storage.NormalizePath(
-      artifact_path ?? GetArtifactPath(module, uri_str)
+      artifact_path ?? GetModulePath(module, location)
     );
     return await CreateS3Link(link, target);
   }
@@ -259,15 +266,40 @@ public class FileSystem {
   }
 
   /// <summary>
-  ///   Gets the full path for an artifact based on its module and URI.
+  ///   Gets the full path for an artifact based on its module and URI, or on
+  ///   its storage path override when it has one.
   /// </summary>
   /// <param name="module">The module name.</param>
   /// <param name="uri_str">The URI of the artifact.</param>
+  /// <param name="storage_path">
+  ///   Where to store it within the module instead of the path derived from
+  ///   the URI; null or empty for none.
+  /// </param>
   /// <returns>The full storage path for the artifact.</returns>
-  public string GetArtifactPath(string module, string uri_str) {
+  /// <exception cref="UriFormatException"><paramref name="uri_str" /> is not a URL.</exception>
+  /// <exception cref="InvalidStoragePathException">
+  ///   <paramref name="storage_path" /> is set and invalid.
+  /// </exception>
+  public string GetArtifactPath(string module, string uri_str,
+                                string? storage_path = null) {
+    return GetModulePath(module, GetLocation(module, uri_str, storage_path));
+  }
+
+  /// <summary>
+  ///   Where a file goes within its module: the storage path override when
+  ///   it has one, otherwise the <c>&lt;host&gt;&lt;path&gt;</c> of its URI.
+  ///   The URI is parsed either way, so an invalid one is rejected the same
+  ///   with or without an override.
+  /// </summary>
+  private string GetLocation(string module, string uri_str,
+                             string? storage_path) {
     Uri uri = new(uri_str);
-    string location = GetDiskLocation(uri);
-    return GetModulePath(module, location);
+    if (!StoragePath.IsSet(storage_path)) {
+      return GetDiskLocation(uri);
+    }
+
+    StoragePath.Validate(storage_path, module);
+    return storage_path;
   }
 
   /// <summary>

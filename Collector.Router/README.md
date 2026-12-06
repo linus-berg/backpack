@@ -24,8 +24,10 @@ after a processor has reported an artifact, and when an artifact of a processor 
    - `REGEX` (the default) or anything else: a .NET regular expression, matched with
      `IsMatch`, which is not anchored: `1\.2` also matches `11.2.0`. Use `^...$`.
 2. For each passing version and each of its files, it sends
-   `{ location: file.uri, module: file.folder or artifact.processor, force: false }` to
-   `queue:collector-<scheme of file.uri>`.
+   `{ location: file.uri, module: file.folder or artifact.processor, force: false,
+   storage_path: file.storage_path }` to `queue:collector-<scheme of file.uri>`. The
+   collector validates and applies `storage_path`; see
+   [Storage path overrides](../STORAGE.md#storage-path-overrides).
 
 ```text
 processor npm, file https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz

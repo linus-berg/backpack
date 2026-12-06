@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Net;
 using Collector.Kernel;
 using Core.Kernel;
+using Core.Kernel.Exceptions;
 using Core.Kernel.Messages;
 using MassTransit;
 
@@ -52,8 +53,22 @@ public class Consumer : ICollector {
     
     Uri uri = new(location);
     
-    // The final S3 path: <module>/<modelId>/<filename>
-    string fp = Path.Join(module, uri.Host, uri.LocalPath);
+    // The final S3 path: <module>/<modelId>/<filename>, or
+    // <module>/<storage_path> when the file has a storage path override.
+    string? storage_path = context.Message.storage_path;
+    string fp;
+    try {
+      fp = StoragePath.IsSet(storage_path)
+             ? fs_.GetArtifactPath(module, location, storage_path)
+             : Path.Join(module, uri.Host, uri.LocalPath);
+    } catch (InvalidStoragePathException e) {
+      logger_.LogWarning(
+        "Not collected: {Location} has an invalid storage path. {Error}",
+        location,
+        e.Message
+      );
+      return;
+    }
 
     // The HuggingFace collector always performs an ETAG check via RemoteFile.Get.
     // It only downloads the file if the remote ETAG differs from the local one.
@@ -106,7 +121,12 @@ public class Consumer : ICollector {
           location,
           fp
         );
-      } else if (!await fs_.CreateDeltaLink(module, location, fp)) {
+      } else if (!await fs_.CreateDeltaLink(
+                   module,
+                   location,
+                   fp,
+                   storage_path
+                 )) {
         logger_.LogError(
           "Collected {Location} but failed to record the delta link for {Path}",
           location,

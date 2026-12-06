@@ -17,7 +17,7 @@ stored in MongoDB. The processor fills in the artifact and replies with
 | Fill in | How | Notes |
 |---------|-----|-------|
 | Versions | `artifact.AddVersion(new ArtifactVersion { version = "1.2.3" })` | Report **all** versions. The artifact's filter is applied later by the router. |
-| Files | `version.AddFile(name, uri, folder = "")` | `uri` must be an absolute URL; its scheme picks the collector (`https` → Collector.Http). `folder` sets the storage module; empty means the processor ID. |
+| Files | `version.AddFile(name, uri, folder = "", storage_path = null)` | `uri` must be an absolute URL; its scheme picks the collector (`https` → Collector.Http). `folder` sets the storage module; empty means the processor ID. `storage_path` stores the file at `<module>/<storage_path>` instead of the path derived from `uri`, e.g. `repo.maven.org/file.txt` for a file downloaded from a mirror (see [Storage path overrides](../STORAGE.md#storage-path-overrides)). |
 | Dependencies | `artifact.AddDependency(id, processor)` | **Direct** dependencies only, usually with your own processor ID. The gateway recurses. |
 
 Per-artifact settings that an administrator defines for the processor (for example a file

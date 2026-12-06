@@ -101,11 +101,16 @@ Rules:
   The URL's scheme picks the collector (`https` → `collector-https`). `folder` is the
   storage namespace: files are stored under `<folder>/<host><path>`, or
   `<processor id>/...` when it's empty.
+- `storage_path` (optional, per file): store the file at `<folder>/<storage_path>`
+  instead, e.g. `"repo.maven.org/file.txt"` for a file whose `uri` points at a mirror.
+  Leave it out (or send `null` or `""`) for the usual key. See
+  [Storage path overrides](../STORAGE.md#storage-path-overrides) for what is accepted.
 - Report every version you find. The artifact's filter is applied later by the router.
 - List only **direct** dependencies. The gateway handles recursion. A dependency is
   identified by `id` only; give the `processor` that handles it.
 - `collect_requests` (optional): extra files to collect regardless of the filter, as
-  `{ "location": "<url>", "module": "<folder>", "force": false }`.
+  `{ "location": "<url>", "module": "<folder>", "force": false }`, optionally with a
+  `"storage_path"`.
 
 There is no error reply: if the upstream fails, log it and drop the request. The
 artifact is tried again the next time it's processed (a re-track, or a change in an
@@ -122,9 +127,10 @@ yours doesn't, set `preview_enabled: false` in its processor definition.
 
 Collectors can be written the same way. A collector for the URL scheme `foo` consumes
 `collector-foo`; the payload of each envelope is an `ArtifactCollectRequest`
-(`{ "location", "module", "force" }`). Nothing is sent back. To keep the storage layout,
-write to `<module>/<host><path>` in the bucket and skip existing objects unless `force`
-is true; see [Storage Architecture](../STORAGE.md).
+(`{ "location", "module", "force", "storage_path" }`). Nothing is sent back. To keep the
+storage layout, write to `<module>/<host><path>` in the bucket (or
+`<module>/<storage_path>` when `storage_path` is set) and skip existing objects unless
+`force` is true; see [Storage Architecture](../STORAGE.md).
 
 ## Checklist
 

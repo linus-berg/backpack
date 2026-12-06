@@ -49,12 +49,20 @@ public class Consumer : ICollector {
   public async Task Consume(ConsumeContext<ArtifactCollectRequest> context) {
     string location = context.Message.location;
     string module = context.Message.module;
+    string? storage_path = context.Message.storage_path;
     string fp;
     try {
-      fp = fs_.GetArtifactPath(module, location);
+      fp = fs_.GetArtifactPath(module, location, storage_path);
     } catch (UriFormatException e) {
       logger_.LogWarning(
         "Not collected: {Location} is not a valid URL ({Error})",
+        location,
+        e.Message
+      );
+      return;
+    } catch (InvalidStoragePathException e) {
+      logger_.LogWarning(
+        "Not collected: {Location} has an invalid storage path. {Error}",
         location,
         e.Message
       );
@@ -68,7 +76,7 @@ public class Consumer : ICollector {
          transferred. */
       if (delta_ &&
           (context.GetRetryAttempt() > 0 || context.GetRedeliveryCount() > 0)) {
-        await LinkDelta(module, location, fp);
+        await LinkDelta(module, location, fp, storage_path);
       }
 
       logger_.LogDebug("Skipped {Location}: {Path} is already stored", location, fp);
@@ -98,7 +106,7 @@ public class Consumer : ICollector {
       clock.ElapsedMilliseconds
     );
     if (delta_) {
-      await LinkDelta(module, location, fp);
+      await LinkDelta(module, location, fp, storage_path);
     }
   }
 
@@ -108,7 +116,8 @@ public class Consumer : ICollector {
   ///   can't, so the request is retried and the file is not left out of
   ///   transfers.
   /// </summary>
-  private async Task LinkDelta(string module, string location, string fp) {
+  private async Task LinkDelta(string module, string location, string fp,
+                               string? storage_path) {
     /* The storage pipeline retries the upload, so the artifact should be in
        place by now. It is confirmed anyway, because a link to a key that is
        not in the bucket is worse than no link at all. */
@@ -118,7 +127,7 @@ public class Consumer : ICollector {
       );
     }
 
-    if (!await fs_.CreateDeltaLink(module, location, fp)) {
+    if (!await fs_.CreateDeltaLink(module, location, fp, storage_path)) {
       throw new ArtifactStorageException(
         $"Collected {location} but could not record the delta link of {fp}; retrying"
       );

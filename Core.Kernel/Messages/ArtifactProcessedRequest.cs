@@ -37,13 +37,19 @@ public class ArtifactProcessedRequest {
   /// <param name="location">The location of the artifact to collect.</param>
   /// <param name="module">The name of the module to handle the collection.</param>
   /// <param name="force">Whether to force the collection.</param>
+  /// <param name="storage_path">
+  ///   Where to store the file within the module, instead of the path derived
+  ///   from <paramref name="location" />.
+  /// </param>
   public void AddCollectRequest(string location, string module,
-                                bool force = false) {
+                                bool force = false,
+                                string? storage_path = null) {
     collect_requests.Add(
       new ArtifactCollectRequest {
         module = module,
         location = location,
-        force = force
+        force = force,
+        storage_path = storage_path
       }
     );
   }

@@ -380,11 +380,37 @@ public class ArtifactController : ControllerBase {
       return InvalidLocation(request.location);
     }
 
+    if (StoragePath.IsSet(request.storage_path) &&
+        !StoragePath.TryValidate(
+          request.storage_path,
+          request.module,
+          out string? problem
+        )) {
+      return Problem(
+        detail: InvalidStoragePathException.DescribeProblem(
+          request.storage_path,
+          problem
+        ),
+        statusCode: StatusCodes.Status400BadRequest,
+        title: "Invalid storage path"
+      );
+    }
+
     log_.Information("Collecting {RequestLocation}", request.location);
-    await aps_.Collect(request.location, request.module);
+    /* A new request, so that force stays ignored. */
+    await aps_.Collect(
+      new ArtifactCollectRequest {
+        location = request.location,
+        module = request.module,
+        storage_path = request.storage_path
+      }
+    );
+    string stored_as = StoragePath.IsSet(request.storage_path)
+                         ? $", stored as {request.module}/{request.storage_path}"
+                         : "";
     await event_service_.LogEvent(
       "API",
-      $"Manual collection triggered for {request.module}/{request.location}",
+      $"Manual collection triggered for {request.module}/{request.location}{stored_as}",
       EventSeverity.INFO,
       HttpContext.User.Identity?.Name ?? "Unknown"
     );

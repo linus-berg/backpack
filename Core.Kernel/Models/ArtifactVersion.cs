@@ -29,10 +29,16 @@ public class ArtifactVersion {
   /// <param name="name">The name of the file.</param>
   /// <param name="uri">The URI of the file.</param>
   /// <param name="folder">The folder where the file is located.</param>
-  public void AddFile(string name, string uri, string folder = "") {
+  /// <param name="storage_path">
+  ///   Where to store the file within its folder instead of the path derived
+  ///   from <paramref name="uri" />; see <see cref="ArtifactFile.storage_path" />.
+  /// </param>
+  public void AddFile(string name, string uri, string folder = "",
+                      string? storage_path = null) {
     files[name] = new ArtifactFile {
       uri = uri,
-      folder = folder
+      folder = folder,
+      storage_path = storage_path
     };
   }
 }

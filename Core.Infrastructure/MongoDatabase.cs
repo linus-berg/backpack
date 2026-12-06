@@ -13,6 +13,10 @@ public class MongoDatabase : ICoreDatabase {
   private readonly MongoClient client_;
   private readonly IMongoDatabase database_;
 
+  static MongoDatabase() {
+    MongoMappings.Register();
+  }
+
   public MongoDatabase() {
     string? c_str =
       Configuration.GetBackpackVariable(CoreVariables.BP_MONGO_STR);

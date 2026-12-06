@@ -34,7 +34,8 @@ public class Router : IConsumer<ArtifactRouteRequest> {
           file.Value.uri,
           string.IsNullOrEmpty(file.Value.folder)
             ? artifact.processor
-            : file.Value.folder
+            : file.Value.folder,
+          file.Value.storage_path
         );
       }
     }

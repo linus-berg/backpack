@@ -1,3 +1,4 @@
+using Core.Kernel;
 using Core.Kernel.Messages;
 using Core.Kernel.Models;
 using Core.Services;
@@ -100,7 +101,11 @@ public class GatewayProcessingService : IGatewayProcessingService {
       foreach (KeyValuePair<string, ArtifactFile> file_kv in kv.Value.files) {
         if (!b_val.files.TryGetValue(file_kv.Key, out ArtifactFile? b_file) ||
             file_kv.Value.uri != b_file.uri ||
-            file_kv.Value.folder != b_file.folder) {
+            file_kv.Value.folder != b_file.folder ||
+            !StoragePath.AreEqual(
+              file_kv.Value.storage_path,
+              b_file.storage_path
+            )) {
           return false;
         }
       }

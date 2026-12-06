@@ -17,12 +17,18 @@ public static class MessageExtension {
   /// <param name="ctx">The consume context.</param>
   /// <param name="location">The location of the artifact.</param>
   /// <param name="processor">The name of the processor module.</param>
+  /// <param name="storage_path">
+  ///   Where to store the file within the module, or null for the path
+  ///   derived from <paramref name="location" />.
+  /// </param>
   /// <returns>A task representing the asynchronous operation.</returns>
   public static async Task Collect(this ConsumeContext ctx, string location,
-                                   string processor) {
+                                   string processor,
+                                   string? storage_path = null) {
     ArtifactCollectRequest request = new() {
       location = location,
-      module = processor
+      module = processor,
+      storage_path = storage_path
     };
     await ctx.Send(
       new Uri($"queue:{request.GetCollectorModule()}"),

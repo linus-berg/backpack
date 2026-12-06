@@ -2,6 +2,7 @@
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 using Core.Kernel;
+using Core.Kernel.Extensions;
 using Core.Kernel.Messages;
 using MassTransit;
 
@@ -29,6 +30,7 @@ public class Consumer : ICollector {
   public async Task Consume(ConsumeContext<ArtifactCollectRequest> context) {
     string location = context.Message.location;
     string module = context.Message.module;
+    logger_.WarnIfStoragePathIgnored(context.Message);
     logger_.LogInformation(
       "Starting wget mirror for module '{Module}' at '{Location}'",
       module,

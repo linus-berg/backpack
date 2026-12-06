@@ -57,6 +57,10 @@ Terms used throughout the Backpack code and documentation.
 - **Module**: The storage namespace of a collected file: the first path segment of its
   object key (`<module>/<host><path>`). Normally the processor ID; a processor can choose
   another one per file (the file's `folder`).
+- **Storage path**: An optional per-file override of the `<host><path>` part of the object
+  key, so that a file downloaded from a mirror is stored where the original would be
+  (`<module>/<storage_path>`). See
+  [Storage Architecture](../STORAGE.md#storage-path-overrides).
 - **Delta link**: A small object under `delta/<module>/<yyyy_MM_dd>/` recorded for every
   newly collected file, pointing at the file's key. Listing one day's delta folder gives
   everything that was added that day, which is what you need to carry across an air gap

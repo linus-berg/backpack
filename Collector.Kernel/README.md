@@ -40,15 +40,24 @@ module npm, https://registry.npmjs.org/@babel/core/-/core-7.0.0.tgz
   -> npm/registry.npmjs.org/@babel/core/core-7.0.0.tgz
 ```
 
-Only Collector.Http uses this function directly. Git, DockerArchive, Wget and
-Huggingface build their own keys; see their READMEs.
+`GetArtifactPath(module, url, storage_path)` returns `<module>/<storage_path>` instead
+when `storage_path` is set (not null or empty): the override as written, after
+`StoragePath.Validate` (in Core.Kernel), which throws `InvalidStoragePathException` for
+one it can't use. The URL is parsed either way, so an invalid URL throws
+`UriFormatException` with or without an override. See
+[Storage path overrides](../STORAGE.md#storage-path-overrides).
+
+Only Collector.Http uses this function for every request; Collector.Huggingface uses it
+for requests with an override. Git, DockerArchive, Wget and Huggingface build their own
+keys otherwise; see their READMEs.
 
 ## Delta links
 
-`CreateDeltaLink(module, url, artifact_path)` writes a small object at
+`CreateDeltaLink(module, url, artifact_path, storage_path)` writes a small object at
 `delta/<module>/<yyyy_MM_dd>/<host><path>` (UTC date of the write, host and path derived
-from `url` as above) whose content is the key of the stored artifact (`artifact_path`
-if given, otherwise `GetArtifactPath(module, url)`). Listing `delta/<module>/<day>/` shows
+from `url` as above, or `<storage_path>` instead when it is set) whose content is the key
+of the stored artifact (`artifact_path` if given, otherwise
+`GetArtifactPath(module, url, storage_path)`). Listing `delta/<module>/<day>/` shows
 what was collected that day. A second write on the same day overwrites the link. No
 collector ever deletes links.
 

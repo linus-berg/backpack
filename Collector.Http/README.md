@@ -41,6 +41,21 @@ delta/npm/2026_10_31/registry.npmjs.org/@babel/core/core-7.0.0.tgz  (content: th
 
 The Router sets `module` to the file's `folder`, or to the processor ID when that is empty.
 
+With a `storage_path`, the key is `<module>/<storage_path>` instead, taken as written, and
+the delta link is named after it. The file is still downloaded from `location`. An invalid
+`storage_path` is logged as a warning (`Not collected: <location> has an invalid storage
+path. ...`) and the request ends without a download. See
+[Storage path overrides](../STORAGE.md#storage-path-overrides).
+
+```text
+module       maven
+location     https://maven-mirror.google.com/file.txt
+storage_path repo.maven.org/file.txt
+
+maven/repo.maven.org/file.txt
+delta/maven/2026_10_31/repo.maven.org/file.txt  (content: the key above)
+```
+
 ## Configuration
 
 | Variable                  | Default | Effect |

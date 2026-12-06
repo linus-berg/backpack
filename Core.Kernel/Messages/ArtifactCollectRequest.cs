@@ -26,6 +26,14 @@ public class ArtifactCollectRequest {
   public bool force { get; set; } = false;
 
   /// <summary>
+  ///   Where to store the file within <see cref="module" />, instead of the
+  ///   <c>&lt;host&gt;&lt;path&gt;</c> derived from <see cref="location" />.
+  ///   Null or empty means no override. Supported by the HTTP and Hugging
+  ///   Face collectors; see <see cref="Models.ArtifactFile.storage_path" />.
+  /// </summary>
+  public string? storage_path { get; set; }
+
+  /// <summary>
   ///   Determines the name of the collector module based on the location's URI scheme.
   /// </summary>
   /// <returns>The name of the collector module.</returns>

@@ -28,7 +28,11 @@ model in its modelId`) and nothing is requested.
 
 ## How a request is handled
 
-1. Key: `<module>/<host><path>` of the location (query string dropped).
+1. Key: `<module>/<host><path>` of the location (query string dropped), or
+   `<module>/<storage_path>` when the request has a
+   [storage path override](../STORAGE.md#storage-path-overrides); the delta link is then
+   named after the override. An invalid override is logged as a warning and the file is
+   not collected.
 2. `HEAD` the resolve URL. An error answer is handled as described under
    [Failure behaviour](#failure-behaviour).
 3. The remote ETag is the `ETag` header (quotes removed), or `X-Linked-Etag` if there is

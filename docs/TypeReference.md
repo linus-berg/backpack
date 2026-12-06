@@ -38,6 +38,7 @@ holds every version, collected or not.
 |----------|------|-------------|
 | `uri`    | string | Absolute URL to download. Its scheme picks the collector (`collector-<scheme>`). |
 | `folder` | string | Storage namespace (the `<module>` in `<module>/<host><path>`). Empty means the processor ID. |
+| `storage_path` | string, optional | Stores the file at `<module>/<storage_path>` instead of `<module>/<host><path>`, e.g. `repo.maven.org/file.txt` for a file downloaded from a mirror. Missing, null or empty means none. Only stored in MongoDB when set. See [Storage path overrides](../STORAGE.md#storage-path-overrides). |
 
 Backpack doesn't record whether a file was collected; the object in the bucket is the
 record.
@@ -63,7 +64,7 @@ payload fields are:
 | `ArtifactProcessRequest` | `ctx` (GUID), `artifact` | gateway → `processor-<id>` |
 | `ArtifactProcessedRequest` | `context` (GUID), `artifact`, `collect_requests` (array of `ArtifactCollectRequest`) | processor → `gateway-ingest-processed` (plain JSON: `gateway-ingest-processed-raw`) |
 | `ArtifactRouteRequest` | `artifact` | gateway, API → `collector-router` |
-| `ArtifactCollectRequest` | `location` (URL), `module` (storage namespace), `force` (bool, default `false`) | router, gateway, API → `collector-<scheme of location>` |
+| `ArtifactCollectRequest` | `location` (URL), `module` (storage namespace), `force` (bool, default `false`), `storage_path` (string or null, see `ArtifactFile`) | router, gateway, API → `collector-<scheme of location>` |
 | `ArtifactPreviewRequest` | `id`, `processor`, `config` | API → `processor-<id>-preview` (request/response) |
 | `ArtifactPreviewResponse` | `artifact` (or null), `error` (string or null) | processor → API |
 | `SystemEventMessage` | `source`, `message`, `severity`, `user`, `timestamp` | API → `system-event` (stored by the gateway) |
