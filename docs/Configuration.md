@@ -89,7 +89,7 @@ collectors' settings to it.
 
 | Variable                          | Read by | Default | Notes |
 |-----------------------------------|---------|---------|-------|
-| `BP_COLLECTOR_DIRECTORY`          | Collector.Git, Collector.DockerArchive | `/data/` | Local working directory; each collector uses a subdirectory (`git/`, `docker-archive/`). Use a persistent volume for Git, which keeps its clones there between runs. |
+| `BP_COLLECTOR_DIRECTORY`          | Collector.Git, Collector.DockerArchive | `/data/` | Local working directory; each collector uses a subdirectory (`git/`, `docker-archive/`). Use a persistent volume for Git, which keeps its clones there between runs. Collector.DockerArchive needs room for the largest image with all its platforms. |
 | `BP_COLLECTOR_HTTP_DELTA`         | Collector.Http, Collector.Huggingface | `true` | `true` records a delta link for every newly collected file; see [Delta links](../STORAGE.md#delta-links). |
 | `BP_COLLECTOR_HTTP_MODE`          | Collector.Http | `lake` | Read but currently has no effect. |
 | `BP_COLLECTOR_CONTAINER_REGISTRY` | Collector.Container (via Library.Skopeo) | — | **Required**; read for every request, which fails if it's unset. The registry images are copied to, e.g. `registry.internal:5000`. |

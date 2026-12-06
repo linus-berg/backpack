@@ -35,10 +35,10 @@ public class Consumer : ICollector {
   public async Task Consume(ConsumeContext<ArtifactCollectRequest> context) {
     ArtifactCollectRequest request = context.Message;
     logger_.WarnIfStoragePathIgnored(request);
-    /* Collect if missing manifest or layers */
+    /* Every request copies the image again; force changes nothing. The
+       token stops skopeo when MassTransit's consumer timeout expires. */
     await pipeline_.ExecuteAsync(
-      async (state, token) =>
-        await docker_.GetTarArchive(state.location, state.force),
+      async (state, token) => await docker_.GetArchive(state.location, token),
       request,
       context.CancellationToken
     );

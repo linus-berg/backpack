@@ -1,18 +1,25 @@
 // Copyright (c) 2022 Linus Berg. All rights reserved.
 // Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
+using System.Diagnostics.CodeAnalysis;
 using Collector.Kernel;
+using Core.Kernel.Exceptions;
 using Library.Skopeo;
 using Library.Skopeo.Exceptions;
 using Library.Skopeo.Models;
-using Core.Kernel.Exceptions;
 
 namespace Collector.DockerArchive;
 
 /// <summary>
-///   Handles docker archive collection operations.
+///   Handles docker archive collection operations: copies an image with all
+///   its platforms and stores it as an OCI image layout tarball.
 /// </summary>
 public class Docker {
+  private const string C_SCHEME_ = "docker-archive://";
+
+  /* Working directories of requests, below the module directory. */
+  private const string C_WORK_PREFIX_ = "work-";
+
   private readonly string dir_;
   private readonly FileSystem fs_;
   private readonly ILogger<Docker> logger_;
@@ -27,82 +34,163 @@ public class Docker {
   public Docker(FileSystem fs, SkopeoClient skopeo, ILogger<Docker> logger) {
     fs_ = fs;
     skopeo_ = skopeo;
-    dir_ = fs_.GetModuleDir("docker-archive", true);
+    dir_ = fs_.GetModuleDir(ArchiveKey.C_MODULE, true);
     logger_ = logger;
+    RemoveLeftovers();
   }
 
   /// <summary>
-  ///   Gets a tar archive of a remote image.
+  ///   Copies an image and stores it as an archive in S3.
   /// </summary>
-  /// <param name="remote_image">The remote image location.</param>
-  /// <param name="force">Forces a tar download even if file already exists.</param>
+  /// <param name="location">
+  ///   <c>docker-archive://&lt;registry&gt;/&lt;repository&gt;:&lt;tag&gt;</c>,
+  ///   optionally with <c>@sha256:...</c>.
+  /// </param>
+  /// <param name="token">Cancels the request.</param>
   /// <returns>
-  ///   A task that represents the asynchronous operation. The task result indicates whether the archive was
-  ///   successfully retrieved.
+  ///   A task that represents the asynchronous operation. The task result
+  ///   indicates whether the archive was stored (or the request was dropped,
+  ///   see the log).
   /// </returns>
-  public async Task<bool> GetTarArchive(string remote_image, bool force = false) {
-    SkopeoArchive? archive = null;
+  public async Task<bool> GetArchive(string location,
+                                     CancellationToken token = default) {
+    if (!TryParseLocation(location, out ImageReference? reference)) {
+      return true;
+    }
+
+    /* A new, empty directory per attempt: nothing a failed or crashed
+       attempt left behind can end up in an archive. */
+    string work = Path.Join(dir_, $"{C_WORK_PREFIX_}{Guid.NewGuid():N}");
+    string image_dir = Path.Join(work, "image");
+    string temp_dir = Path.Join(work, "tmp");
     try {
+      Directory.CreateDirectory(temp_dir);
+      string upstream;
       try {
-        archive = await skopeo_.CopyToTar(remote_image, dir_, force);
-      } catch (SkopeoArchiveExistsException ex) {
-        /* Ignore if file exists */
-        logger_.LogDebug(ex, "{RemoteImage} archive already exists", remote_image);
-        return true;
-      } catch (SkopeoTagMissingException ex) {
-        /* Ignore if no tag found */
-        logger_.LogWarning(ex, "{RemoteImage} image has no tag", remote_image);
+        upstream = await skopeo_.GetDigest(reference, token);
+        await skopeo_.CopyToDirectory(reference, image_dir, temp_dir, token);
+      } catch (SkopeoImageMissingException ex) {
+        logger_.LogWarning(
+          "{Location} not found: {Error}",
+          location,
+          ex.Message
+        );
         return true;
       }
 
-      bool success = await PushToStorage(archive);
-      if (!success) {
-        throw new ApplicationException($"Failed to fetch {remote_image}");
+      OciArchive archive = OciArchive.FromDirectory(
+        image_dir,
+        reference,
+        DateTimeOffset.UtcNow
+      );
+      if (archive.Digest != upstream) {
+        /* The tag moved while it was copied; the copy is consistent. */
+        logger_.LogInformation(
+          "{Reference} moved from {Before} to {After} during the copy",
+          reference,
+          upstream,
+          archive.Digest
+        );
       }
 
-      success = await fs_.CreateDeltaLink(
-                  "docker-archive",
-                  $"docker-archive://{archive.tar_with_host}"
-                );
-      return success;
+      await PushToStorage(ArchiveKey.Encode(reference), archive, reference);
+      return await fs_.CreateDeltaLink(
+               ArchiveKey.C_MODULE,
+               location,
+               storage_path: ArchiveKey.EncodeStoragePath(reference)
+             );
     } finally {
-      if (archive != null && File.Exists(archive.tar_path)) {
-        try {
-          File.Delete(archive.tar_path);
-        } catch (Exception ex) {
-          logger_.LogError(
-            ex,
-            "Failed to delete temporary archive: {Path}",
-            archive.tar_path
-          );
-        }
-      }
+      Delete(work);
     }
   }
 
   /// <summary>
-  ///   Pushes the archive to storage.
+  ///   Parses the location; logs and returns false for one that cannot be
+  ///   collected.
   /// </summary>
-  /// <param name="archive">The archive to push.</param>
-  /// <returns>
-  ///   A task that represents the asynchronous operation. The task result indicates whether the archive was
-  ///   successfully pushed.
-  /// </returns>
-  private async Task<bool> PushToStorage(SkopeoArchive archive) {
-    if (!File.Exists(archive.tar_path)) {
-      throw new FileNotFoundException($"{archive.tar_path} not found on disk.");
+  private bool TryParseLocation(string location,
+                                [NotNullWhen(true)]
+                                out ImageReference? reference) {
+    reference = null;
+    if (!location.StartsWith(C_SCHEME_, StringComparison.OrdinalIgnoreCase)) {
+      logger_.LogWarning(
+        "{Location} is not a docker-archive:// location",
+        location
+      );
+      return false;
     }
 
-    logger_.LogDebug("Opening: {BundleFilePath}", archive.tar_path);
-    await using Stream stream = File.OpenRead(archive.tar_path);
-    string storage_path = Path.Join("docker-archive", archive.tar_with_host);
-    bool success = await fs_.PutFile(storage_path, stream);
-    stream.Close();
+    if (!ImageReference.TryParse(
+          location[C_SCHEME_.Length..],
+          out reference,
+          out string? problem
+        )) {
+      logger_.LogWarning(
+        "{Location} is not a valid image reference: {Problem}",
+        location,
+        problem
+      );
+      return false;
+    }
+
+    if (reference.Tag == null && reference.Digest == null) {
+      logger_.LogWarning("{Location} names no tag or digest", location);
+      return false;
+    }
+
+    return true;
+  }
+
+  /// <summary>
+  ///   Uploads the archive, read from the copied files while it is sent.
+  /// </summary>
+  private async Task PushToStorage(string key, OciArchive archive,
+                                   ImageReference reference) {
+    logger_.LogInformation(
+      "Storing {Reference} ({MediaType} {Digest}, {Blobs} blobs, " +
+      "{Bytes:N0} bytes) as {Key}",
+      reference,
+      archive.MediaType,
+      archive.Digest,
+      archive.BlobCount,
+      archive.Length,
+      key
+    );
+    await using Stream stream = archive.OpenRead();
+    bool success = await fs_.PutFile(
+                     key,
+                     stream,
+                     new Dictionary<string, string> {
+                       ["reference"] = reference.ToString(),
+                       ["digest"] = archive.Digest
+                     }
+                   );
     /* If S3 upload failed */
     if (!success) {
-      throw new ArtifactStorageException($"Failed to upload {archive.tar_path}");
+      throw new ArtifactStorageException($"Failed to upload {key}");
     }
+  }
 
-    return success;
+  /// <summary>
+  ///   Removes the working directories of requests that were interrupted
+  ///   (the service stopped or crashed), and tarballs of older releases.
+  /// </summary>
+  private void RemoveLeftovers() {
+    foreach (string entry in Directory.EnumerateFileSystemEntries(dir_)) {
+      logger_.LogInformation("Removing leftover {Path}", entry);
+      Delete(entry);
+    }
+  }
+
+  private void Delete(string path) {
+    try {
+      if (Directory.Exists(path)) {
+        Directory.Delete(path, true);
+      } else if (File.Exists(path)) {
+        File.Delete(path);
+      }
+    } catch (Exception ex) {
+      logger_.LogError(ex, "Failed to delete temporary data: {Path}", path);
+    }
   }
 }

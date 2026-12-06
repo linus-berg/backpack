@@ -2,7 +2,7 @@
 
 Small wrapper around the `skopeo` CLI, run through CliWrap. Used by Processor.Container
 (listing tags), Collector.Container (copying images to a registry) and
-Collector.DockerArchive (copying images to tarballs). It runs `skopeo` from `PATH`; the
+Collector.DockerArchive (copying images to directories it archives). It runs `skopeo` from `PATH`; the
 image of the service that uses it has to provide the binary.
 
 ## SkopeoClient
@@ -12,15 +12,22 @@ image of the service that uses it has to provide the binary.
 | `GetTags(image)` | `list-tags docker://<image>` | `SkopeoListTagsOutput` (`Repository`, `Tags`), or null on any failure (logged). |
 | `ImageExists(location)` | `inspect --tls-verify=false docker://<registry>/<host><path>` | `SkopeoManifest` (only `Name` is parsed), or null on any failure (logged). |
 | `CopyToRegistry(location)` | `copy --dest-tls-verify=false <location> docker://<registry>/<host><path>` | `true`. A non-zero exit logs stderr and throws CliWrap's `CommandExecutionException`. |
-| `CopyToTar(location, dir, force)` | `inspect --tls-verify=false docker://...`, then `copy docker://<name>:<tag> docker-archive:<tar>:<name>` | `SkopeoArchive` describing the tarball. Throws `SkopeoTagMissingException`, `SkopeoArchiveExistsException`, or `ApplicationException` when no manifest is found. |
+| `GetDigest(reference)` | `inspect --raw docker://<reference>` (TLS verified) | The digest of the manifest or index as the registry serves it, computed from the raw bytes. |
+| `CopyToDirectory(reference, dir, temp_dir)` | `--tmpdir <temp_dir> copy --all --preserve-digests --quiet docker://<reference> dir:<dir>` | Nothing; the image with every platform is in `dir`, every manifest and blob byte for byte as upstream. |
 
 `<registry>` is `BP_COLLECTOR_CONTAINER_REGISTRY`. `<host><path>` comes from `Models/Image`:
 host and path of the location, percent-decoded, without the port, e.g.
 `docker://docker.io/library/nginx:1.27` gives `docker.io/library/nginx:1.27`.
 
-`SkopeoArchive` names the tarball `<name>:<tag>` with `/` replaced by `_`, `:` by
-`__COLON__` and `.` by `__DOT__`, plus `.tar`; `tar_with_host` prefixes the registry host
-(used as the S3 key by Collector.DockerArchive).
+`GetDigest` and `CopyToDirectory` take a `Models/ImageReference`:
+`[registry[:port]/]repository[:tag][@sha256:<hex>]`, parsed with the grammar of the
+distribution project and normalised like Docker: no registry means `docker.io`,
+`index.docker.io` and `registry-1.docker.io` become `docker.io`, and single component
+Docker Hub names get `library/` (`nginx:1.27` is `docker.io/library/nginx:1.27`). A
+reference with a digest is copied by digest. Both throw `SkopeoImageMissingException`
+when skopeo's error says the image does not exist (`manifest unknown`, `name unknown`,
+`not found`, or Docker Hub's `requested access to the resource is denied`), and
+`SkopeoCommandException` with skopeo's stderr for any other non-zero exit.
 
 ## Configuration
 
@@ -30,14 +37,13 @@ host and path of the location, percent-decoded, without the port, e.g.
 
 ## Behaviour to be aware of
 
-- No call takes a cancellation token or a timeout.
+- Only `GetDigest` and `CopyToDirectory` take a cancellation token (it kills skopeo); no
+  call has a timeout of its own.
 - No credentials are passed; skopeo's default credential lookup applies.
-- TLS verification is off for every `inspect` (including the source-registry lookup in
-  `CopyToTar`) and for the destination of `CopyToRegistry`.
-- `copy` is run without `--all`, so for multi-arch images only the image for the host's
-  platform is copied.
-- `CopyToTar` does not check the exit code of `skopeo copy`: the failure is logged and the
-  archive is returned anyway. Callers have to check that the tarball exists.
-- `CopyToTar` takes the tag from the text after the first `:`, which breaks for registries
-  with a port and for digest references.
-- `CopyToTar` checks only for a local tarball in `dir`; it never looks at S3.
+- TLS verification is off for `ImageExists` and for the destination of `CopyToRegistry`,
+  which address the internal target registry (it may be plain HTTP). The source registry's
+  certificate is always verified.
+- `CopyToRegistry` runs `copy` without `--all`, so for multi-arch images only the image for
+  the host's platform is copied. `CopyToDirectory` copies every platform.
+- The `dir:` destination of `CopyToDirectory` reuses nothing from an earlier, failed copy
+  into the same directory; callers should start with an empty one.

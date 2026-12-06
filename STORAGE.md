@@ -56,7 +56,7 @@ others are skipped as already stored.
 | Collector | Key | Notes |
 |-----------|-----|-------|
 | Collector.Git | `git/<host>/<path>`, e.g. `git/github.com/dotnet/runtime` | A full `git bundle` of the repository (all refs), replaced on every run. Collector.Git keeps the working mirror in `BP_COLLECTOR_DIRECTORY`; Backpack.GitUnpack restores bundles on the other side. |
-| Collector.DockerArchive | `docker-archive/<host>/<image:tag, with / → _, : → __COLON__, . → __DOT__>.tar`, e.g. `docker-archive/docker.io/docker__DOT__io_library_alpine__COLON__3__DOT__18.tar` | `docker-archive` tarball made by `skopeo copy`. |
+| Collector.DockerArchive | `docker-archive/<registry>/<repository>/<tag>.oci.tar`, e.g. `docker-archive/docker.io/library/alpine/3.18.oci.tar`; a port becomes `_<port>` (`registry.internal_5000`), a digest reference `@sha256-<hex>.oci.tar` | OCI image layout tarball of the image with every platform, byte for byte as the registry serves it; see its README. Objects of earlier releases, `docker-archive/<host>/<image:tag, with / → _, : → __COLON__, . → __DOT__>.tar` in the `docker save` format, stay where they are. |
 | Collector.Wget | `wget/<host>/<path>` | Directory URLs become `index.html`, pages get `.html`, query strings are folded into the name. |
 | Collector.Container | — | No S3: images go to `BP_COLLECTOR_CONTAINER_REGISTRY` as `<registry>/<host>/<path>:<tag>`, e.g. `registry.internal:5000/docker.io/library/nginx:1.27`. |
 
@@ -69,7 +69,7 @@ Each collector's README has the details.
 | Collector.Http | The key doesn't exist, or the request has `force`. Existing objects are never compared with upstream, so a file that changes upstream under the same URL is not refreshed. |
 | Collector.Huggingface | The upstream ETag differs from the `x-hf-etag` metadata stored with the object. |
 | Collector.Git | Always: it fetches into its local mirror and uploads a new bundle. |
-| Collector.DockerArchive | Always; there is no existence check in S3. |
+| Collector.DockerArchive | Always; there is no existence check in S3. A tag collected again overwrites its object. |
 | Collector.Container | The image isn't in the target registry yet. Moving tags such as `latest` are therefore not refreshed. |
 
 ## Writing objects

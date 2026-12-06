@@ -27,8 +27,12 @@ public static class SkopeoTest {
       }
     }
 
-    // Uncomment to test copying to tar archive:
-    // await sk.CopyToTar("docker-archive://docker.io/amazon/aws-cli:2.31.12", "docker-archive");
+    // Uncomment to test copying every platform of an image to a directory:
+    // await sk.CopyToDirectory(
+    //   Library.Skopeo.Models.ImageReference.Parse("docker.io/amazon/aws-cli:2.31.12"),
+    //   "docker-archive/aws-cli",
+    //   "docker-archive/tmp"
+    // );
 
     Console.WriteLine("=== Skopeo Test Complete ===");
   }

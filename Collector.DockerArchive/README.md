@@ -1,7 +1,9 @@
 # Collector.DockerArchive
 
-Pulls one image tag from a registry with skopeo, writes it as a `docker-archive` tarball
-(the format `docker load` reads) and uploads the tarball to S3.
+Copies one image from a registry with skopeo, with every platform and byte for byte, and
+uploads it to S3 as an OCI image layout tarball (the format of `skopeo copy ...
+oci-archive:`). Every manifest, index and blob keeps the digest the registry serves, so
+images pinned by digest and signatures over digests still match on the other side.
 
 ## Queue
 
@@ -10,40 +12,102 @@ Pulls one image tag from a registry with skopeo, writes it as a `docker-archive`
 | `collector-docker-archive` | 1           |
 
 Locations look like `docker-archive://<registry>/<repository>:<tag>`, e.g.
-`docker-archive://docker.io/nginx:1.27`.
+`docker-archive://docker.io/nginx:1.27`. A digest can be added or used instead of the tag:
+`docker-archive://ghcr.io/org/app@sha256:<hex>` or `...:1.0@sha256:<hex>`. The registry may
+have a port (`registry.internal:5000/team/app:1.0`).
 
 ## How a request is handled
 
-1. The tag is everything after the first `:` of the location (without the scheme). With
-   no `:` a warning is logged and the request ends.
-2. `skopeo inspect --tls-verify=false docker://<registry>/<repository>:<tag>` gives the
-   image's canonical name, e.g. `docker.io/library/nginx`.
-3. If the local tarball (`<BP_COLLECTOR_DIRECTORY>/docker-archive/<encoded>.tar`) already
-   exists, it is deleted when `force` is set; otherwise the request ends.
-4. `skopeo copy docker://<name>:<tag> docker-archive:<tarball>:<name>`.
-5. The tarball is uploaded to S3, a delta link is written, and the local tarball is
-   deleted.
+1. The reference after `docker-archive://` is parsed with the grammar of the distribution
+   project and normalised like Docker does: `docker.io/nginx` (and `index.docker.io`,
+   `registry-1.docker.io`) become `docker.io/library/nginx`. An invalid reference, or one
+   without tag and digest, is logged as a warning and the request ends.
+2. `skopeo inspect --raw docker://<reference>` reads the manifest digest; the source
+   registry's TLS certificate is verified.
+3. `skopeo --tmpdir <work>/tmp copy --all --preserve-digests docker://<reference>
+   dir:<work>/image` copies the index and every platform's manifest and blobs unchanged.
+   `<work>` is a new directory below `<BP_COLLECTOR_DIRECTORY>/docker-archive/` for each
+   attempt. A reference with a digest is copied by digest.
+4. skopeo's exit code is checked. The directory is then checked against the manifests:
+   every child manifest and blob must be there with the size its descriptor says.
+5. The archive is streamed to S3 while it is assembled from the directory's files; no tar
+   file is written to disk. A delta link is written, and the working directory is deleted.
 
-There is no check against S3: every request downloads the image again and overwrites
-the object. The request's `module` field is ignored.
+`force` has no effect: every request copies the image again and overwrites the object. The
+request's `module` field is ignored.
+
+## Archive format
+
+An OCI image layout in an uncompressed tar file:
+
+```text
+oci-layout                         {"imageLayoutVersion":"1.0.0"}
+index.json                         one descriptor: the image's index or manifest
+blobs/                             folders, so that any tool can unpack it
+blobs/sha256/
+blobs/sha256/<hex>                 the top-level index or manifest, then every
+...                                child manifest, then configs and layers
+```
+
+Docker media types (manifest lists, schema 2 manifests) are stored as they are; the OCI
+image layout allows that. skopeo's own `oci-archive:` cannot be used, because with
+`--preserve-digests` it refuses to write Docker media types. The descriptor in
+`index.json` carries three annotations:
+
+| Annotation | Value |
+|------------|-------|
+| `org.opencontainers.image.ref.name` | The full reference, e.g. `docker.io/library/nginx:1.27` |
+| `io.github.linus-berg.bento.reference` | The same full, normalised reference |
+| `io.github.linus-berg.bento.exported` | When the copy finished, UTC, e.g. `2026-12-06T13:26:52.505Z`. Orders several exports of a tag that moves. |
+
+`index.json` is not content addressed, so the annotations change no digest. It is the
+second entry, so a reader knows the reference before the blobs arrive. Entries larger than
+8 GiB get a pax header with their size. `skopeo copy oci-archive:<file> ...` reads the
+archives back, also those with Docker media types.
 
 ## Storage layout
 
-`<encoded>` is `<name>:<tag>` with `/` replaced by `_`, `:` by `__COLON__` and `.` by
-`__DOT__`. The key is `docker-archive/<registry host>/<encoded>.tar`.
-
 ```text
-docker-archive://docker.io/nginx:1.27   (canonical name docker.io/library/nginx)
-
-docker-archive/docker.io/docker__DOT__io_library_nginx__COLON__1__DOT__27.tar
-delta/docker-archive/2026_10_31/docker.io/docker__DOT__io_library_nginx__COLON__1__DOT__27.tar
+docker-archive/<registry>/<repository>/<tag>.oci.tar
+docker-archive/<registry>/<repository>/@sha256-<hex>.oci.tar          (by digest)
+docker-archive/<registry>/<repository>/<tag>@sha256-<hex>.oci.tar     (tag and digest)
 ```
+
+Registry and repository are the normalised ones and are used as they are: repository
+paths only contain `a-z`, `0-9`, `.`, `_`, `-` and `/`. A port is written as `_<port>`
+(host names cannot contain `_`), so keys contain no `:`. The digest is marked with `@`,
+which a tag cannot contain. `ArchiveKey.TryDecode` turns a key back into the reference.
+
+| Location | Object key |
+|----------|------------|
+| `docker-archive://docker.io/nginx:1.27` | `docker-archive/docker.io/library/nginx/1.27.oci.tar` |
+| `docker-archive://ghcr.io/org/a_b__c.d-e/x:Tag_1.2-rc.3` | `docker-archive/ghcr.io/org/a_b__c.d-e/x/Tag_1.2-rc.3.oci.tar` |
+| `docker-archive://registry.internal:5000/team/app:1.0` | `docker-archive/registry.internal_5000/team/app/1.0.oci.tar` |
+| `docker-archive://ghcr.io/org/app@sha256:<hex>` | `docker-archive/ghcr.io/org/app/@sha256-<hex>.oci.tar` |
+
+The delta link mirrors the key:
+`delta/docker-archive/<yyyy_MM_dd>/docker.io/library/nginx/1.27.oci.tar`. A moving tag
+(`latest`) that is collected again overwrites its object and gets a new delta link; the
+export time inside the archive tells the copies apart. The object's metadata holds the
+`reference` and the manifest `digest`.
+
+Objects written by earlier releases (`docker-archive/<host>/<name>__COLON__<tag>.tar`, in
+the `docker save` format, with decompressed layers and without the upstream manifests)
+stay where they are; nothing renames or deletes them. Their keys never decode as new keys.
+
+## Disk space
+
+The working directory holds one copy of the image, with every platform (an image of 30 GB
+for one platform can be 60 GB or more for all). skopeo writes blobs straight into the
+directory and its temporary files into `<work>/tmp`, so nothing goes to `/var/tmp` or the
+container's writable layer. The archive itself is never written to disk. Give
+`BP_COLLECTOR_DIRECTORY` room for the largest image with all its platforms.
 
 ## Configuration
 
 | Variable                 | Default  | Effect |
 |--------------------------|----------|--------|
-| `BP_COLLECTOR_DIRECTORY` | `/data/` | Tarballs are written to `<dir>/docker-archive/` before upload. Needs room for the largest image. |
+| `BP_COLLECTOR_DIRECTORY` | `/data/` | Working directories go to `<dir>/docker-archive/`. Needs room for the largest image with all its platforms. Everything in it is deleted when the service starts. |
 
 Plus the S3 variables in [Collector.Kernel](../Collector.Kernel/README.md) and the shared
 variables in [docs/Configuration.md](../docs/Configuration.md).
@@ -58,23 +122,32 @@ skopeo's own credential lookup applies.
 
 ## Failure behaviour
 
-- The whole request runs inside the `skopeo-retry` policy: any exception (manifest not
-  found, missing tarball, S3 errors after their own retries) is retried up to 20 times,
-  2 seconds apart. After that the message is faulted and discarded.
-- The exit code of `skopeo copy` is not checked. The error is logged, and success is
-  decided only by whether the tarball file exists: no file means a retry; a file that
-  skopeo left behind is uploaded.
-- A missing tag is logged as a warning and not retried.
-- skopeo runs without a time limit.
+- The whole request runs inside the `skopeo-retry` policy: any exception (a failed skopeo
+  run, an incomplete directory, S3 errors after their own retries) is retried up to 20
+  times, 2 seconds apart. After that the message is faulted and discarded.
+- Every attempt starts with an empty directory and copies the whole image again: the
+  `dir:` destination reuses nothing. Within one attempt, skopeo resumes a blob download
+  whose connection broke.
+- An image the registry does not have (skopeo reports `manifest unknown`, `name unknown`,
+  `not found` or, for Docker Hub, `requested access to the resource is denied`) is logged
+  as a warning and not retried.
+- Nothing is uploaded unless skopeo exited with 0 and the directory is complete. The
+  upload is a single S3 object written in one go (multipart for large archives), so a
+  failed upload leaves the previous object, if any.
+- MassTransit's consume timeout (180 minutes) stops skopeo.
+- Working directories left by a crash are deleted when the service starts.
 
 ## Limitations
 
-- With concurrency 1, a failing image holds the queue for its 21 attempts.
-- The tag is split at the first `:`, so a registry with a port (`myreg:5000/app:1`) or
-  a digest reference (`app@sha256:...`) is parsed wrongly.
-- `skopeo inspect` does not verify the source registry's TLS certificate (`copy` does).
-- The image name stored in the tarball is `<name>` without a tag, which skopeo turns into
-  `<name>:latest`. After `docker load`, re-tag the image if you need the original tag.
-- A tarball left in the working directory by a crash makes later requests for that tag
-  end at step 3 until `force` is used or the file is deleted.
-- Multi-arch images: only the image for the collector's platform is pulled.
+- With concurrency 1, a failing image holds the queue for its 21 attempts, each of which
+  downloads the image again.
+- Every request downloads the image again, also when the tag has not changed upstream.
+- RabbitMQ closes a channel whose message is not acknowledged within its
+  `consumer_timeout` (30 minutes by default), which redelivers the message. Raise
+  `consumer_timeout` for images that take longer to copy and upload.
+- Signatures and attestations stored as separate tags or referrers (cosign's
+  `sha256-<hex>.sig`, OCI referrers) are not copied; attestations inside the index (as
+  BuildKit writes them) are.
+- Registries given by IPv6 address are not supported.
+- Tags differing only in case (`Latest`, `latest`) get keys differing only in case, which
+  collide on case-insensitive file systems.

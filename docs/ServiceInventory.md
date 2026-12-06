@@ -46,7 +46,7 @@ and the artifact ID is a URL that goes straight to a collector, e.g.
 | Collector.Huggingface | `collector/huggingface` | `collector-hf` (10) | S3 | optional `BP_HF_TOKEN` |
 | Collector.Git | `collector/git` | `collector-git` (10) | S3 (bundles), local mirror | `git`, a persistent `BP_COLLECTOR_DIRECTORY`, optional `BP_CREDENTIALS_FILE` |
 | Collector.Container | `collector/container` | `collector-docker`, `collector-oci` (5) | container registry | `skopeo`, `BP_COLLECTOR_CONTAINER_REGISTRY` |
-| Collector.DockerArchive | `collector/docker-archive` | `collector-docker-archive` (1) | S3 (tarballs) | `skopeo`, `BP_COLLECTOR_DIRECTORY` |
+| Collector.DockerArchive | `collector/docker-archive` | `collector-docker-archive` (1) | S3 (OCI image archives) | `skopeo`, `BP_COLLECTOR_DIRECTORY` |
 | Collector.Wget | `collector/wget` | `collector-wget` (10) | S3 | Known problems: `wget://` locations are not crawled, and large sites can hang. See its README. |
 | Collector.Rsync | — | `collector-rsync` (10) | — | Not built or shipped; needs an `rsync-os` binary that no image provides. |
 
