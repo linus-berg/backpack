@@ -380,20 +380,50 @@ public class ArtifactController : ControllerBase {
       return InvalidLocation(request.location);
     }
 
-    if (StoragePath.IsSet(request.storage_path) &&
-        !StoragePath.TryValidate(
+    if (StoragePath.IsSet(request.storage_path)) {
+      /* Without an override the key names the host the file came from, so a
+         user can only add files that say where they are from. An override
+         replaces that, e.g. https://virus.example/payload.exe stored as
+         maven/repo.maven.org/friendly.jar, so only administrators may set
+         one. Checked before the path itself, so others learn nothing about
+         which paths would pass. */
+      if (!HttpContext.User.IsInRole("Administrator")) {
+        string user = HttpContext.User.Identity?.Name ?? "Unknown";
+        log_.Warning(
+          "{User} was refused the storage path {StoragePath} for {Location}",
+          user,
           request.storage_path,
-          request.module,
-          out string? problem
-        )) {
-      return Problem(
-        detail: InvalidStoragePathException.DescribeProblem(
-          request.storage_path,
-          problem
-        ),
-        statusCode: StatusCodes.Status400BadRequest,
-        title: "Invalid storage path"
-      );
+          request.location
+        );
+        await event_service_.LogEvent(
+          "API",
+          $"Refused manual collection of {request.location}: only administrators can set a storage path ({request.module}/{request.storage_path})",
+          EventSeverity.WARNING,
+          user
+        );
+        return Problem(
+          detail:
+          "Only administrators can set storage_path. Leave it out to store " +
+          "the file at the path of its URL.",
+          statusCode: StatusCodes.Status403Forbidden,
+          title: "Storage path not allowed"
+        );
+      }
+
+      if (!StoragePath.TryValidate(
+            request.storage_path,
+            request.module,
+            out string? problem
+          )) {
+        return Problem(
+          detail: InvalidStoragePathException.DescribeProblem(
+            request.storage_path,
+            problem
+          ),
+          statusCode: StatusCodes.Status400BadRequest,
+          title: "Invalid storage path"
+        );
+      }
     }
 
     log_.Information("Collecting {RequestLocation}", request.location);

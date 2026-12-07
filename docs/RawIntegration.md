@@ -103,8 +103,10 @@ Rules:
   `<processor id>/...` when it's empty.
 - `storage_path` (optional, per file): store the file at `<folder>/<storage_path>`
   instead, e.g. `"repo.maven.org/file.txt"` for a file whose `uri` points at a mirror.
-  Leave it out (or send `null` or `""`) for the usual key. See
-  [Storage path overrides](../STORAGE.md#storage-path-overrides) for what is accepted.
+  Leave it out (or send `null` or `""`) for the usual key. Never derive it from the
+  artifact's `config`, which any signed-in user sets: they could store any URL under any
+  path. See [Storage path overrides](../STORAGE.md#storage-path-overrides) for what is
+  accepted.
 - Report every version you find. The artifact's filter is applied later by the router.
 - List only **direct** dependencies. The gateway handles recursion. A dependency is
   identified by `id` only; give the `processor` that handles it.

@@ -100,7 +100,7 @@ Auth: **anon** = no authentication; **user** = any authenticated caller (bearer 
 | POST | `/api/artifact/validate` | user | Body `{id, processor, force}`. Route the stored artifact to `collector-router` (collect with `force` for `direct_collect`). |
 | POST | `/api/artifact/validate/all` | admin | Start a background job that validates every artifact, including dependencies, of every processor. 202 with the job, or 409 while a job runs. |
 | DELETE | `/api/artifact` | admin | Body `{id, processor}`. Delete the metadata document and return it; stored files are not touched. |
-| POST | `/api/artifact/collect` | user | Body `{location, module, storage_path?}`. Send `ArtifactCollectRequest` to `collector-<scheme>`; `force` is ignored. An invalid `storage_path` (see [Storage path overrides](../STORAGE.md#storage-path-overrides)) is answered with 400. |
+| POST | `/api/artifact/collect` | user | Body `{location, module, storage_path?}`. Send `ArtifactCollectRequest` to `collector-<scheme>`; `force` is ignored. `storage_path` (see [Storage path overrides](../STORAGE.md#storage-path-overrides)) is admin only: anyone else who sends one gets 403 and a WARNING event; an invalid one is answered with 400. |
 | GET | `/api/container/container` | anon | Sends a hard-coded collect of `docker-archive://docker.io/nginx:latest`. |
 | GET | `/api/event?limit=100` | user | Latest events from `backpack-events`, newest first. |
 | GET | `/api/news?limit=50` | user | Latest news posts. |

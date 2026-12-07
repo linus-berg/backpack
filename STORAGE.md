@@ -46,6 +46,16 @@ and doesn't collect the file.
 Only Collector.Http and Collector.Huggingface apply overrides. The collectors with
 their own layout (below) log a warning and store the file at their usual place.
 
+Without an override, a key always names the host a file came from. An override removes
+that guarantee, since any URL can be stored under any path, so only trusted sources
+may set one:
+
+- **Processors**, from upstream metadata or from settings only administrators control.
+  Never from the artifact's `config`: any signed-in user sets those values when adding
+  an artifact.
+- **Administrators**, through `POST /api/artifact/collect`. Anyone else who sends a
+  `storage_path` there gets 403.
+
 Changing a file's `storage_path` changes its key: the file is downloaded again to the
 new key, gets a new delta link (so it is transferred again), and the object at the old
 key stays. If several files map to the same key, the first one stored wins and the
