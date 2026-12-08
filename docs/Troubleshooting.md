@@ -29,9 +29,10 @@ Adding an artifact (GUI, `POST /api/artifact`, or a schedule):
      new) and goes back to step 2 with the same context.
 5. **Collector.Router** keeps the versions that match the artifact's filter and sends one
    `ArtifactCollectRequest` per file to `collector-<URL scheme>`, e.g. `collector-https`.
-6. **The collector** checks whether the object exists in the bucket. If it does, and the
-   request isn't forced, it does nothing. Otherwise it downloads the file, stores it, and
-   records a delta link.
+6. **The collector** decides whether it already has the file: most skip a file whose key
+   is in the bucket unless the request is forced, Collector.Huggingface compares ETags, and
+   Collector.Git always fetches (see [When a file is downloaded](../STORAGE.md#when-a-file-is-downloaded)).
+   Otherwise it downloads the file, stores it, and records a delta link.
 
 **Re-track** (per artifact, per processor, or everything, and what schedules do) repeats
 this from step 1 for **root** artifacts only. Since step 4 stops at unchanged artifacts, a
@@ -129,6 +130,9 @@ a collector.
 | Some files are missing | Collector.Http logs a warning (`Not collected: <url> answered 404 NotFound…`) for URLs it can't get and won't retry, and retries network errors, rate limits (429), server errors and S3 failures for about an hour before giving up (`R-FAULT` in its log). Collector.Huggingface does the same: `Not collected: hf://… answered 401 Unauthorized: the model is gated or private, and BP_HF_TOKEN is not set` and similar warnings say what to fix. Check that the URL works from the collector's network. |
 | Git repository not updated | Collector.Git logs the failure and completes the message; nothing retries it until the next re-track or validate. Check its log (credentials, proxy, the 120-minute clone/fetch limit). |
 | Nothing collected for an artifact with a semver filter | A `SEMVER_RANGE` filter fails on any version string that isn't semver (container tags, Git commit IDs, PEP 440 pre-releases), and then **no** file of that artifact is routed. Use a regular expression for such ecosystems. |
+| Pre-releases missing with a semver filter | As in npm, a range leaves pre-releases out unless it names one itself: `>=2.0.0-rc.0 <3.0.0` includes `2.0.0-rc.1`, `>=1.0.0 <3.0.0` doesn't. |
+| `latest` (or another moving tag) never updates | Expected: stored images and files aren't compared with upstream. Use **Force collect** on the direct-collect artifact. |
+| A large download starts over again and again | RabbitMQ redelivers a message that isn't finished within its `consumer_timeout` (30 minutes by default); raise it. |
 | Schedule never runs | Schedules use Quartz cron syntax with seconds; see [Schedules](Configuration.md#schedules). |
 | New dependency versions aren't collected | Expected: see re-tracking above. Add the dependency as a root artifact, or validate it. |
 | Re-track does nothing | The processor returned the same metadata, so there was nothing new. |

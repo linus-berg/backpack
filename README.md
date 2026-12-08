@@ -11,76 +11,125 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/linus-berg/backpack" alt="MIT License"></a>
 </p>
 
-# Backpack: Distributed Artifact Synchronization & Mirroring Engine
+# Backpack
 
-Backpack is a high-performance, distributed system for people whose security teams have serious trust issues. It is engineered for those building in the quiet, isolated comfort of air-gapped bunkers who still need their 4GB of `node_modules` despite having zero bytes of external connectivity.
+Backpack mirrors software from the internet into S3-compatible storage, so you can carry it
+into a network that has none. You name what you need (an npm package, a container image, an
+Ansible collection, a Git repository) and Backpack fetches every version of it and of
+everything it depends on, keeps checking for new releases, and records what it added each
+day, so each trip across the air gap only carries what's new.
 
-At its core, Backpack is a **one-way artifact collection and tracking engine**. It doesn't host repositories or serve files to your developers; instead, it acts as a tireless background harvester. It recursively resolves dependency trees for entire ecosystems (npm, NuGet, PyPI, container images, Helm, Terraform, Ansible Galaxy, Hugging Face, Git and more), fetches every available version, and persists them into S3-compatible storage for later transfer to your isolated environment.
+Your security team unplugged the internet; your developers kept typing `npm install`
+anyway. Backpack is the hoarder that keeps both of them happy.
 
-Think of it as a professional-grade, recursively-obsessive digital hoarder: Backpack siphons every version and every dependency from the public internet and stuffs them into your private storage. It harvests all, presents nothing, and ensures that when the internet inevitably lets you down (or your firewall is just that good), your codebase is already stocked for the long-term survival of your builds.
+Backpack collects; it doesn't serve. On the other side of the air gap you load the files
+into whatever serves your developers: a registry, a package proxy, a Git server.
+
+## What it can mirror
+
+| Ecosystem | Processor | Artifact ID example | What is collected |
+|-----------|-----------|---------------------|-------------------|
+| npm | `npm` | `express`, `@types/node` | Every version's tarball, and its dependencies |
+| NuGet | `nuget` | `Newtonsoft.Json` | Every listed version's `.nupkg`, and its dependencies |
+| PyPI | `pypi` | `requests` | Every version's wheels and source archives, and its dependencies |
+| Ansible Galaxy | `galaxy` | `community.general` | Every version's collection tarball, and its dependencies |
+| Terraform | `terraform` | `hashicorp/aws` | Every version of a provider, for linux/amd64 |
+| Helm (Artifact Hub) | `helm` | `bitnami/nginx` | Every chart version, the images it declares, and its dependencies |
+| Container images | `container` | `nginx`, `ghcr.io/owner/image` | Every tag, copied into your registry |
+| Image lists in GitHub releases | `rancher` | `rancher/rancher` | Every image a release lists, copied into your registry |
+| GitHub releases | `github-releases` | `cli/cli` | The release assets you select |
+| Hugging Face | `huggingface` | `openai-community/gpt2` | Every file of a model's current commit |
+| JetBrains IDEs | `jetbrains-ide` | `IIU` | Every release's Linux download |
+| JetBrains plugins | `jetbrains-plugins` | `7724` | Every build on the channels you choose |
+| Git repositories | `git` (direct collect) | `git://github.com/owner/repo` | A bundle of the whole repository, refreshed on every run |
+| Single files and images | `direct` (direct collect) | `https://example.com/tool.tar.gz`, `docker-archive://docker.io/library/alpine:3.18` | The file, or the image with every platform as an OCI archive |
+
+A **filter** on an artifact (a regular expression or a semver range) limits which of its
+versions are collected. Its dependencies are still collected in full. Each processor's
+README describes exactly what it reports; the [Service Inventory](docs/ServiceInventory.md)
+lists them all.
 
 ## How it works
 
-1. You add an artifact (`lodash`, `docker.io/library/alpine`, `git://github.com/owner/repo`, ...) in the
-   [GUI](https://github.com/linus-berg/backpack-gui) or through the API.
-2. The ecosystem's **processor** asks the upstream registry for every version, the files that make up each
-   version, and the artifact's direct dependencies.
-3. **Core.Gateway** stores what changed in MongoDB, hands the files to **Collector.Router**, and sends every
-   dependency to its processor in turn, until the whole dependency tree is known.
-4. **Collectors** download each file that isn't in the bucket yet, store it under
-   `<module>/<host><path>`, and record it in a daily **delta** folder, so you know exactly what to carry
-   across the air gap.
-5. **Tracker.Scheduler** re-tracks ecosystems on a schedule to pick up new versions.
+```mermaid
+flowchart LR
+    U([You, or a schedule]) --> API[Integration.API]
+    API --> GW[Core.Gateway]
+    GW <--> P["Processor<br/>npm, pypi, ..."]
+    GW --> R[Collector.Router]
+    R --> C["Collectors<br/>http, git, ..."]
+    C --> S3[(S3 bucket)]
+    P -. metadata .-> UP[(Upstream registries)]
+    C -. downloads .-> UP
+```
 
-Everything talks through RabbitMQ, so each ecosystem and protocol is its own small service that you deploy
-only if you need it.
+1. You add an artifact in the [GUI](https://github.com/linus-berg/backpack-gui) or through
+   the API.
+2. The ecosystem's **processor** asks the upstream registry for every version, the URL of
+   every file, and the direct dependencies.
+3. **Core.Gateway** stores what changed in MongoDB, sends the files to **Collector.Router**,
+   and sends each dependency to its processor in turn, until the whole tree is known.
+4. The router applies the artifact's filter and hands each file to the **collector** for
+   its URL scheme, which downloads it unless it's already in the bucket.
+5. **Tracker.Scheduler** re-tracks ecosystems on a schedule to pick up new releases.
 
-## Quick start
+The services talk only through RabbitMQ, so each ecosystem and each download protocol is
+its own small service that you deploy only if you need it.
+[Architecture](docs/ArchitectureDiagrams.md) has the details.
 
-- **Try it**: [`example/`](example/README.md) runs a complete, single-machine stack with Docker Compose.
-- **Develop**: start the infrastructure from [`Compose/`](Compose/README.md) and run the services from your
-  IDE; see [Development Setup](docs/DevelopmentSetup.md).
-- **Deploy**: Kubernetes via the [Helm chart](https://github.com/linus-berg/helm-charts); see the
-  [Deployment Guide](docs/DeploymentGuide.md).
+## Getting files across the air gap
 
-## 📖 Documentation
+Files are stored under keys that mirror their source URL, grouped by ecosystem:
 
-### Understanding Backpack
-- **[Architecture Diagrams](docs/ArchitectureDiagrams.md)**: components, queues and the life of an artifact.
-- **[Service Inventory](docs/ServiceInventory.md)**: every processor and collector, with its queues and what it needs.
-- **[Storage Architecture](STORAGE.md)**: how collected files are laid out in the bucket, and delta links.
-- **[Glossary](docs/Glossary.md)**: the terms used in the code and documentation.
-- **[Type Reference](docs/TypeReference.md)**: artifacts, messages and stored documents.
+```text
+https://registry.npmjs.org/express/-/express-4.18.2.tgz
+→ npm/registry.npmjs.org/express/express-4.18.2.tgz
+```
 
-### Running Backpack
-- **[Deployment Guide](docs/DeploymentGuide.md)**: infrastructure, images, Helm and Compose, sign-in, security notes.
-- **[Configuration](docs/Configuration.md)**: every environment variable, and processor definitions.
-- **[Development Setup](docs/DevelopmentSetup.md)**: a local stack for working on Backpack.
-- **[Troubleshooting](docs/Troubleshooting.md)**: following an artifact through the system, and common problems.
+Most newly collected files also get a small **delta link** under
+`delta/<ecosystem>/<yyyy_MM_dd>/`, pointing at its key. To transfer incrementally, list the
+delta folders of the days since your last transfer and copy the files they point to.
+[Storage](STORAGE.md) describes the layout, the collectors with their own formats (Git
+bundles, OCI image archives) and how to use the files on the other side.
 
-### Extending Backpack
-- **[Processor Development](docs/ProcessorDevelopment.md)**: adding an ecosystem with the .NET template.
-- **[Raw Integration](docs/RawIntegration.md)**: processors and collectors in other languages.
-- **[Integration.API](Integration.API/README.md)**: REST endpoints, roles and API keys.
-- **[Contributor standards](GEMINI.md)**: conventions for code in this repository.
+## Getting started
 
-Every service has its own README with its queues, settings and behaviour.
+- **Try it**: [`example/`](example/README.md) runs a complete stack on one machine with
+  Docker Compose.
+- **Develop**: start the infrastructure from [`Compose/`](Compose/README.md) and run the
+  services from your IDE; see [Development Setup](docs/DevelopmentSetup.md).
+- **Deploy**: Kubernetes with the [Helm chart](https://github.com/linus-berg/helm-charts);
+  see the [Deployment Guide](docs/DeploymentGuide.md).
 
-## 🛠 Technical stack
+## Documentation
 
-- **Runtime**: .NET 8 (C#), one container image per service.
-- **Messaging**: MassTransit on RabbitMQ.
-- **Persistence**: S3-compatible object storage (artifacts), MongoDB (artifact metadata, settings, events),
-  Redis (per-ingest dependency tracking).
-- **Observability**: OpenTelemetry traces, metrics and logs over OTLP.
-- **Security**: any OIDC provider, an `Administrator` role, API keys for automation, optional approval of
-  requests per ecosystem.
+| | |
+|---|---|
+| [Architecture](docs/ArchitectureDiagrams.md) | The services, the queues between them, and what happens to an artifact |
+| [Service Inventory](docs/ServiceInventory.md) | Every processor and collector, and what they have in common |
+| [Storage](STORAGE.md) | Object keys, delta links, and using the files after a transfer |
+| [Deployment Guide](docs/DeploymentGuide.md) | Infrastructure, images, Helm, sign-in, health checks, security |
+| [Configuration](docs/Configuration.md) | Every environment variable, processor definitions and schedules |
+| [Development Setup](docs/DevelopmentSetup.md) | A local stack for working on Backpack |
+| [Troubleshooting](docs/Troubleshooting.md) | Following an artifact through the system, and common problems |
+| [Processor Development](docs/ProcessorDevelopment.md) | Adding an ecosystem in .NET |
+| [Raw Integration](docs/RawIntegration.md) | Processors and collectors in other languages |
+| [Type Reference](docs/TypeReference.md) | Artifacts, messages and stored documents |
+| [Glossary](docs/Glossary.md) | The terms used in the code and these documents |
+| [Integration.API](Integration.API/README.md) | REST endpoints, roles and API keys |
 
-## 🚀 Infrastructure requirements
+Every service also has a README in its directory.
 
-- **RabbitMQ** with the management and delayed-message-exchange plugins (the `masstransit/rabbitmq` image
-  has both).
-- **S3-compatible storage**: MinIO, SeaweedFS, Ceph, AWS S3, ...
-- **MongoDB** and **Redis**.
-- **An OIDC provider**, e.g. Keycloak.
-- **A container registry**, only if you mirror container images.
+## Requirements
+
+| Component | Notes |
+|-----------|-------|
+| RabbitMQ | With the management and delayed-message-exchange plugins; the `masstransit/rabbitmq` image has both |
+| MongoDB 4.4 or newer | Artifacts, processor definitions, schedules, jobs, events |
+| Redis | Short-lived state while an artifact's dependencies are followed |
+| S3-compatible storage | MinIO, SeaweedFS, Ceph, AWS S3, ... |
+| An OIDC provider | Keycloak or any provider that can put roles in the token |
+| A container registry | Only to mirror images with `container` or `rancher` |
+
+The services are .NET 8, one container image each, using MassTransit on RabbitMQ, and
+export OpenTelemetry traces, metrics and logs over OTLP.

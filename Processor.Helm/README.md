@@ -1,77 +1,62 @@
 # Processor.Helm
 
-Resolves Helm charts through the Artifact Hub API. Each chart version becomes a version that
-holds the chart archive and the container images Artifact Hub lists for that version. Chart
-dependencies that Artifact Hub maps to a known repository become further `helm` artifacts.
-Image: `ghcr.io/linus-berg/backpack/processor/helm`.
+Mirrors Helm charts listed on [Artifact Hub](https://artifacthub.io): the chart archive of
+every version, the container images Artifact Hub lists for it, and the chart's
+dependencies.
 
-## Queues
-
-| Queue | Handles | Concurrency |
-| :--- | :--- | :--- |
-| `processor-helm` | `ArtifactProcessRequest`, replies `ArtifactProcessedRequest` to `gateway-ingest-processed` | 10 |
-| `processor-helm-preview` | `ArtifactPreviewRequest`, responds with `ArtifactPreviewResponse` | 10 |
-
-The processor document in `backpack-processors` must have `_id: "helm"`.
-
-## Artifact ID
-
-`<Artifact Hub repository name>/<chart name>`, as in the package URL
-`https://artifacthub.io/packages/helm/<repo>/<chart>`. Example: `bitnami/nginx`.
-
-## Configuration
-
-None. The processor reads no `artifact.config` keys.
-
-## What it reports
-
-1. `GET https://artifacthub.io/api/v1/packages/helm/<id>` returns `available_versions`.
-2. For each version not on the artifact yet, `GET .../packages/helm/<id>/<version>`.
-
-A chart with 300 versions takes 301 requests on its first run. Later runs fetch only new
-versions.
-
-- **Versions**: the `version` field of the version metadata.
-- **`chart` file**: `content_url`, with an empty folder, so the module is `helm`.
-  `https://charts.bitnami.com/bitnami/nginx-15.0.0.tgz` is stored as
-  `helm/charts.bitnami.com/bitnami/nginx-15.0.0.tgz`.
-- **Image files**: one per entry in the version's `containers_images`, named after the image
-  reference, with folder `container`. If the reference contains a host (regex `\w+\.\w+/`,
-  for example `docker.io/` or `ghcr.io/`), the URI is `docker://<image>`. Otherwise it is
-  `docker://docker.io/<image>`. These files go to `collector-docker` (Collector.Container),
-  which copies the image to `BP_COLLECTOR_CONTAINER_REGISTRY` and ignores the folder.
-- **Dependencies**: for each newly fetched version, every entry in `data.dependencies`
-  becomes `<artifacthub_repository_name>/<name>` with processor `helm`.
-- **Skipped dependencies**: an entry is skipped if `repository` is empty or a `file://` URI,
-  or if `artifacthub_repository_name` is empty. If `repository` isn't an absolute URI (for
-  example `@bitnami`), `new Uri()` throws; the exception is logged and the entry is skipped.
-- **collect_requests**: none.
-
-## Preview
-
-The preview handler runs the same processing on a new artifact (request config ignored). It
-fetches metadata for every version of the chart, so previewing a chart with many versions is
-slow.
-
-## Environment
-
-| Variable | Meaning |
+| | |
 | :--- | :--- |
-| `ARTIFACTHUB_API_KEY_ID`, `ARTIFACTHUB_API_KEY_SECRET` | Optional. If both are set, they are sent as the `X-API-KEY-ID` and `X-API-KEY-SECRET` headers on every request. Read once, when the `Helm` singleton is created (Helm.cs:29-39). |
+| Processor ID | `helm` |
+| Artifact ID | `<Artifact Hub repository>/<chart>`, as in `https://artifacthub.io/packages/helm/<repository>/<chart>`: `bitnami/nginx` |
+| Settings | Optional `ARTIFACTHUB_API_KEY_ID` and `ARTIFACTHUB_API_KEY_SECRET` |
+| Files | `chart` per version (Collector.Http), plus one file per listed image (Collector.Container) |
+| Dependencies | Chart dependencies that Artifact Hub maps to a repository it knows |
+| Image | `ghcr.io/linus-berg/backpack/processor/helm` |
 
-The shared `BP_RABBIT_MQ_*` and `BP_OTEL_HOST` variables also apply.
+Queues, previews, shared settings and retries work the same for every processor; see
+[What every processor has in common](../docs/ServiceInventory.md#what-every-processor-has-in-common).
 
-## Failure behaviour
+## How it works
 
-- HTTP errors (404 for an unknown chart, 429 when rate limited), network errors and timeouts
-  come out of RestSharp unchanged. They are not mapped to `ArtifactTimeoutException`, so
-  they are not retried and the message is discarded.
-- All versions are fetched within one message, so a failure part-way loses the whole run.
-- An empty chart response raises `ArtifactMetadataException`.
-- A version whose metadata comes back empty is skipped.
+1. `GET https://artifacthub.io/api/v1/packages/helm/<id>` lists the chart's versions.
+2. For each version the artifact doesn't have yet, `GET .../packages/helm/<id>/<version>`
+   reads its details. A chart with 300 versions takes 301 requests on its first run;
+   later runs fetch only new versions.
+
+- **`chart` file**: the version's `content_url`, in the module `helm`:
+
+  ```text
+  https://charts.bitnami.com/bitnami/nginx-15.0.0.tgz
+  → helm/charts.bitnami.com/bitnami/nginx-15.0.0.tgz
+  ```
+- **Image files**: one per entry in the version's `containers_images`, which Artifact Hub
+  takes from the chart's `artifacthub.io/images` annotation (charts without it list no
+  images). The URI is `docker://<image>` when the reference contains a host (`\w+\.\w+/`,
+  e.g. `ghcr.io/`), otherwise `docker://docker.io/<image>`. Collector.Container copies
+  them into your registry.
+- **Dependencies**: each entry of `data.dependencies` becomes `<artifacthub_repository_name>/<name>`.
+  Entries with no repository, a `file://` repository or no Artifact Hub repository name
+  are skipped; a repository that isn't an absolute URL (e.g. `@bitnami`) is logged and
+  skipped.
+
+If both API key variables are set, they are sent as `X-API-KEY-ID` and
+`X-API-KEY-SECRET` on every request. A preview fetches the details of every version, so
+previewing a chart with many versions is slow.
+
+## Failures
+
+| Problem | Result |
+| :--- | :--- |
+| HTTP errors (404 for an unknown chart, 429), network errors, timeouts | Not retried |
+| An empty answer for the chart | Not retried |
+| A version whose details come back empty | That version is skipped |
+
+All versions are handled in one message, so a failure part-way through loses the run.
 
 ## Limitations
 
-- Image references whose registry has no dot, such as `localhost:5000/img`, get
-  `docker.io/` prepended.
-- Only charts and versions that Artifact Hub has indexed are visible.
+- Only charts and versions that Artifact Hub has indexed can be added.
+- Only the images a chart declares in its annotation are collected.
+- An image whose registry has no dot, such as `localhost:5000/img`, gets `docker.io/` in
+  front.
+- The scheme of `content_url` picks the collector and isn't checked.

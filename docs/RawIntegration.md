@@ -132,7 +132,7 @@ Collectors can be written the same way. A collector for the URL scheme `foo` con
 (`{ "location", "module", "force", "storage_path" }`). Nothing is sent back. To keep the
 storage layout, write to `<module>/<host><path>` in the bucket (or
 `<module>/<storage_path>` when `storage_path` is set) and skip existing objects unless
-`force` is true; see [Storage Architecture](../STORAGE.md).
+`force` is true; see [Storage](../STORAGE.md).
 
 ## Checklist
 

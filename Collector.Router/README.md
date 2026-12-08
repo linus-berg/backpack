@@ -1,53 +1,46 @@
 # Collector.Router
 
 Turns an artifact's versions into collect requests: for every version that passes the
-artifact's filter it sends one `ArtifactCollectRequest` per file to the collector queue
-for the file's URL scheme.
+artifact's filter, it sends one request per file to the collector for the file's URL
+scheme.
 
-## Queue
+| | |
+| :--- | :--- |
+| Queue | `collector-router` (`ArtifactRouteRequest`), 10 at a time |
+| Sends to | `collector-<scheme of the file's URL>`, e.g. `collector-https` |
+| Settings | Only the shared RabbitMQ and telemetry variables |
+| Image | `ghcr.io/linus-berg/backpack/collector/router` |
 
-| Queue              | Message                | Concurrency |
-|--------------------|------------------------|-------------|
-| `collector-router` | `ArtifactRouteRequest` | 10          |
-
-Route requests are sent by `ArtifactService.Route` (Core.Infrastructure): by Core.Gateway
-after a processor has reported an artifact, and when an artifact of a processor without
-`direct_collect` is re-validated.
+Core.Gateway sends a route request when a processor reports an artifact that is new or
+changed. A validation sends one for the stored artifact (for processors without
+`direct_collect`).
 
 ## How a request is handled
 
-1. A version filter is built from the artifact's `filter` and `filter_type`:
-   - empty `filter`: every version passes;
-   - `SEMVER_RANGE`: `filter` is parsed as a semver range (Semver 2.3,
-     `SemVersionRange.Parse`); each version is parsed leniently (`SemVersionStyles.Any`,
-     so `v1.2` is read as `1.2.0`);
-   - `REGEX` (the default) or anything else: a .NET regular expression, matched with
-     `IsMatch`, which is not anchored: `1\.2` also matches `11.2.0`. Use `^...$`.
-2. For each passing version and each of its files, it sends
-   `{ location: file.uri, module: file.folder or artifact.processor, force: false,
-   storage_path: file.storage_path }` to `queue:collector-<scheme of file.uri>`. The
-   collector validates and applies `storage_path`; see
-   [Storage path overrides](../STORAGE.md#storage-path-overrides).
+1. The version filter is built from the artifact's `filter` and `filter_type`:
+   - an empty `filter` lets every version through;
+   - `REGEX` (the default): a .NET regular expression, not anchored, so `1\.2` also matches
+     `11.2.0`. Use `^...$`.
+   - `SEMVER_RANGE`: an npm-style range such as `>=4.0.0 <5.0.0` (the `semver` 3.0.0
+     package). Versions are read leniently, so `v1.2` is `1.2.0`. As in npm, pre-releases
+     are left out unless the range itself names a pre-release of that version:
+     `>=1.0.0 <3.0.0` skips `2.0.0-rc.1`, while `>=2.0.0-rc.0 <3.0.0` includes it.
+2. For each file of each passing version, it sends
+   `{ location: file.uri, module: file.folder or the processor ID, force: false, storage_path: file.storage_path }`
+   to `queue:collector-<scheme of file.uri>`.
 
 ```text
 processor npm, file https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz
-  -> collector-https, module npm
+  → collector-https, module npm
 processor container, file docker://docker.io/library/nginx:1.27
-  -> collector-docker, module container
+  → collector-docker, module container
 ```
 
-## Configuration
+## Failures
 
-Only the shared RabbitMQ/OpenTelemetry variables in
-[docs/Configuration.md](../docs/Configuration.md). The Router doesn't access S3 and needs
-no external binaries.
-
-## Failure behaviour
-
-Sends go through MassTransit's in-memory outbox and are delivered only if the whole
-message is handled without an exception. If anything throws, no request at all is sent
-for that artifact, and the route message is discarded (logged by MassTransit). Typical
-causes:
+Requests go through MassTransit's in-memory outbox and are sent only if the whole message
+is handled without an exception. If anything throws, nothing is sent for the artifact and
+the route message is discarded. Typical causes:
 
 - an invalid regular expression or semver range;
 - under `SEMVER_RANGE`, a version that isn't semver even leniently (`latest`, a commit
@@ -56,9 +49,9 @@ causes:
 
 ## Limitations
 
-- `force` is always false, so routed collects never replace files that are already stored.
-- Every passing version is sent again on each route; the collectors skip what they
-  already have (Collector.Http by key, Collector.Huggingface by ETag, Collector.Container
-  by tag; Git, DockerArchive and Wget download again).
-- The Router doesn't know which collectors are running. Requests for a scheme without a
-  collector wait in `collector-<scheme>` until one consumes them.
+- `force` is always false, so routed files never replace what's already stored.
+- Every passing version is sent again on each route, and the collectors decide what to
+  skip: Collector.Http and Collector.DockerArchive by key, Collector.Huggingface by ETag,
+  Collector.Container by tag. Collector.Git and Collector.Wget download again.
+- The router doesn't know which collectors are running: requests for a scheme without a
+  collector wait in `collector-<scheme>` until one starts.

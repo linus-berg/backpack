@@ -1,70 +1,48 @@
 # Processor.Container
 
-Lists the tags of a container image repository with `skopeo list-tags` and reports each tag
-as a version. Each version's only file is the image reference. Collector.Container copies
-the images into a registry; nothing is stored in S3. Image:
-`ghcr.io/linus-berg/backpack/processor/container`.
+Mirrors a container image repository: every tag becomes a version, and Collector.Container
+copies each tagged image into your registry. Nothing is stored in S3.
 
-## Queues
+| | |
+| :--- | :--- |
+| Processor ID | `container` |
+| Artifact ID | An image repository without tag or digest, as skopeo takes it after `docker://`: `nginx`, `library/nginx`, `docker.io/library/nginx`, `ghcr.io/<owner>/<image>` |
+| Settings | None; `skopeo` must be on `PATH` (the image installs it) |
+| Files | `<id>:<tag>`, one per tag, copied by Collector.Container (`docker://`) |
+| Dependencies | None |
+| Image | `ghcr.io/linus-berg/backpack/processor/container` |
 
-| Queue | Handles | Concurrency |
-| :--- | :--- | :--- |
-| `processor-container` | `ArtifactProcessRequest`, replies `ArtifactProcessedRequest` to `gateway-ingest-processed` | 10 |
-| `processor-container-preview` | `ArtifactPreviewRequest`, responds with `ArtifactPreviewResponse` | 10 |
+Queues, previews, shared settings and retries work the same for every processor; see
+[What every processor has in common](../docs/ServiceInventory.md#what-every-processor-has-in-common).
 
-The processor document in `backpack-processors` must have `_id: "container"`.
+## How it works
 
-## Artifact ID
+`skopeo list-tags docker://<id>` lists the tags. Every tag the artifact doesn't have yet
+becomes a version, moving tags such as `latest` included. Its one file is
+`docker://<repository>:<tag>`, where `<repository>` is the normalised name skopeo prints
+(`nginx` becomes `docker.io/library/nginx`).
 
-An image repository without a tag or digest, in any form skopeo accepts after `docker://`:
-`nginx`, `library/nginx`, `docker.io/library/nginx`, `ghcr.io/<owner>/<image>`.
+Collector.Container then copies `docker://docker.io/library/nginx:1.27` to
+`<BP_COLLECTOR_CONTAINER_REGISTRY>/docker.io/library/nginx:1.27`, unless the target
+registry already has it.
 
-## Configuration
+The processor passes no registry credentials; skopeo's own credential lookup applies.
 
-None. The processor reads no `artifact.config` keys.
+## Failures
 
-## What it reports
-
-The processor runs `skopeo list-tags docker://<id>` (Library.Skopeo/SkopeoClient.cs).
-
-- **Versions**: every tag the artifact doesn't have yet, including moving tags such as
-  `latest`.
-- **Files**: one per tag, named `<id>:<tag>`. The URI is `docker://<Repository>:<tag>`,
-  where `Repository` is the normalised name that skopeo prints, for example `nginx` becomes
-  `docker.io/library/nginx`. The folder is empty.
-- **Where files go**: the `docker` scheme routes each file to `collector-docker`
-  (Collector.Container), which ignores the module. Collector.Container copies
-  `docker://docker.io/library/nginx:1.27` to
-  `docker://<BP_COLLECTOR_CONTAINER_REGISTRY>/docker.io/library/nginx:1.27`, unless that image
-  already exists there.
-- **Dependencies** and **collect_requests**: none.
-
-## Preview
-
-The preview handler runs the same lookup on a new artifact (request config ignored) and
-returns it, or the exception message in `error`. A skopeo failure is not an exception here
-(see below), so an unknown image previews as an artifact with no versions, not an error.
-
-## Environment
-
-- The shared variables `BP_RABBIT_MQ_HOST`, `BP_RABBIT_MQ_USER`, `BP_RABBIT_MQ_PASS` and
-  `BP_OTEL_HOST`.
-- `skopeo` must be on `PATH`. The Dockerfile installs it with apt.
-- This code passes no registry credentials to skopeo.
-
-## Failure behaviour
-
-If `skopeo list-tags` fails, `SkopeoClient.GetTags` logs the error and returns `null`
-(Library.Skopeo/SkopeoClient.cs:131-147). Causes include an unknown repository, missing
-authentication, a rate limit or the network. The processor then replies with the artifact
-unchanged. No exception is raised, so nothing is retried and nothing is reported as failed.
+A failing `skopeo list-tags` (unknown repository, missing authentication, rate limit,
+network) is logged and treated as "no tags": the artifact is returned unchanged, nothing
+is retried, and nothing is reported as failed. A preview of an unknown image therefore
+shows an artifact with no versions rather than an error.
 
 ## Limitations
 
-- Every tag is mirrored unless the artifact filter excludes it. For repositories with many
-  tags, set a regex filter such as `^1\.27\.`.
-- Collector.Router matches the filter against the tag. With `filter_type` `SEMVER_RANGE`, a
-  tag that isn't semver (`latest`, `alpine`) fails to parse and the whole route request
-  faults.
-- Collector.Container skips images that already exist in the target registry. A moving tag
-  such as `latest` is therefore copied once and never updated.
+- Every tag is mirrored unless the artifact's filter excludes it. For repositories with
+  many tags, use a regular expression such as `^1\.27\.`.
+- A `SEMVER_RANGE` filter fails on any tag that isn't semver (`latest`, `alpine`), and
+  then nothing of the artifact is routed. Use a regular expression.
+- Collector.Container copies one platform of a multi-platform image, and skips images the
+  target registry already has, so a moving tag is copied once and never updated. To keep
+  every platform with the upstream digests, collect the image as a direct-collect
+  `docker-archive://` artifact instead (see
+  [Collector.DockerArchive](../Collector.DockerArchive/README.md)).

@@ -46,6 +46,11 @@ dotnet new backpack-processor -n Go -o Processor.Go --ENDPOINT go --BASE_URL htt
 dotnet sln Backpack.sln add Processor.Go/Processor.Go.csproj
 ```
 
+Recent SDKs' `dotnet sln add` rewrites every project's entry in `Backpack.sln` (adding x64
+and x86 configurations). To keep the diff small, add the project's three entries by hand
+instead: the `Project` line, its four `Any CPU` build configurations, and its line under
+`NestedProjects` in the `Processors` folder.
+
 - `-n`: PascalCase name, used for the project, namespace and classes (`Processor.Go`, `Go`,
   `IGo`).
 - `--ENDPOINT`: the processor ID. The service consumes `processor-go` and
@@ -61,8 +66,8 @@ every generated file.
 
 ## 2. Implement `ProcessArtifact`
 
-`Go.cs`, using the Go module proxy as the upstream. Explicit types, as everywhere in this
-repository (see [GEMINI.md](../GEMINI.md)):
+`Go.cs`, using the Go module proxy as the upstream, with explicit types (no `var`), as
+everywhere in this repository:
 
 ```csharp
 public async Task<Artifact> ProcessArtifact(Artifact artifact) {
@@ -73,12 +78,19 @@ public async Task<Artifact> ProcessArtifact(Artifact artifact) {
   if (list.StatusCode == HttpStatusCode.NotFound) {
     throw new ArtifactMetadataException($"{artifact.id} not found");
   }
+  if (list.StatusCode == HttpStatusCode.TooManyRequests) {
+    throw new ArtifactRateLimitedException($"{artifact.id}: rate limited");
+  }
   if (!list.IsSuccessful || list.Content == null) {
-    /* Network trouble or rate limiting: retried after a delay. */
-    throw new ArtifactTimeoutException($"{artifact.id}: {list.StatusCode}");
+    /* Network trouble or a server error: retried. */
+    throw new ArtifactUpstreamException($"{artifact.id}: {list.StatusCode}");
   }
 
   foreach (string v in list.Content.Split('\n', StringSplitOptions.RemoveEmptyEntries)) {
+    if (artifact.HasVersion(v)) {
+      continue; /* Known from an earlier run: no need to ask again. */
+    }
+
     ArtifactVersion version = new() {
       version = v
     };
@@ -96,7 +108,8 @@ public async Task<Artifact> ProcessArtifact(Artifact artifact) {
 ```
 
 The files are stored as `go/proxy.golang.org/<module>/@v/<version>.zip` (see
-[Storage Architecture](../STORAGE.md)). Module paths with capital letters would need the
+[Storage](../STORAGE.md)). The template's consumer replies with the artifact it passed in,
+so change that object rather than returning a new one. Module paths with capital letters would need the
 proxy's `!`-escaping; real processors handle details like that.
 
 ### Errors and retries
@@ -150,12 +163,15 @@ Then add an artifact and follow it on the Status page: `processor-go`, then
 ## 5. Build and ship an image
 
 The template doesn't generate a Dockerfile. Copy one from another processor, such as
-`Processor.HuggingFace/Dockerfile`, replace the project name, and keep the `COPY` lines for
-`Core.Infrastructure`, `Core.Services` and `Core.Kernel`. Add the project to the matrix in
+`Processor.Galaxy/Dockerfile` (a processor built from the template), replace the project
+name, and keep the `COPY` lines for `Core.Infrastructure`, `Core.Services` and
+`Core.Kernel`. Add the project to the matrix in
 `.github/workflows/build-and-publish.yml` so CI publishes
 `ghcr.io/linus-berg/backpack/processor/<name>`, and to the Helm values (`processors`) of
 the deployments that need it.
 
-Finally, write the processor's `README.md`: artifact ID format, config keys, upstream
-endpoints, files and their storage keys, dependencies, and failure behaviour. The
-existing processor READMEs show the layout.
+Finally, replace the generated `README.md` with the processor's own: the at-a-glance
+table (ID, artifact ID, settings, files, dependencies, image), how it works with a storage
+key example, failures and limitations. The existing processor READMEs, e.g.
+`Processor.Npm/README.md`, show the layout; what every processor shares is described once in
+the [Service Inventory](ServiceInventory.md#what-every-processor-has-in-common).

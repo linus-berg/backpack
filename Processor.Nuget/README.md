@@ -1,61 +1,51 @@
 # Processor.Nuget
 
-Resolves NuGet packages from nuget.org with the NuGet client SDK (NuGet.Protocol 7.3.1).
-Every listed version becomes a version with its `.nupkg`, and the package ids in its
-dependency groups become further `nuget` artifacts. Image:
-`ghcr.io/linus-berg/backpack/processor/nuget`.
+Mirrors NuGet packages from nuget.org: the `.nupkg` of every listed version, and the
+packages in its dependency groups. It uses the NuGet client SDK (NuGet.Protocol 7.9.0).
 
-## Queues
+| | |
+| :--- | :--- |
+| Processor ID | `nuget` |
+| Artifact ID | The package id: `Newtonsoft.Json` |
+| Settings | None |
+| Files | `nupkg`, one per version, collected by Collector.Http |
+| Dependencies | The packages of every dependency group (all target frameworks) |
+| Image | `ghcr.io/linus-berg/backpack/processor/nuget` |
 
-| Queue | Handles | Concurrency |
-| :--- | :--- | :--- |
-| `processor-nuget` | `ArtifactProcessRequest`, replies `ArtifactProcessedRequest` to `gateway-ingest-processed` | 10 |
-| `processor-nuget-preview` | `ArtifactPreviewRequest`, responds with `ArtifactPreviewResponse` | 10 |
+Queues, previews, shared settings and retries work the same for every processor; see
+[What every processor has in common](../docs/ServiceInventory.md#what-every-processor-has-in-common).
 
-The processor document in `backpack-processors` must have `_id: "nuget"`.
+## How it works
 
-## Artifact ID
+The processor asks the V3 source `https://api.nuget.org/v3/index.json` for the package's
+metadata (`GetMetadataAsync` with pre-releases, without unlisted versions).
 
-The package id, for example `Newtonsoft.Json`. Backpack compares ids case-sensitively, both
-for the MongoDB lookup and for dependency equality, while nuget.org does not.
-`Newtonsoft.Json` and `newtonsoft.json` are therefore two artifacts that store the same
-files.
+- **Versions**: every listed version, pre-releases included, e.g. `13.0.3`. Unlisted
+  versions are skipped.
+- **Files**: `nupkg`. The URL is built rather than taken from the metadata, and is all
+  lower case:
 
-## Configuration
+  ```text
+  https://api.nuget.org/v3-flatcontainer/newtonsoft.json/13.0.3/newtonsoft.json.13.0.3.nupkg
+  → nuget/api.nuget.org/v3-flatcontainer/newtonsoft.json/13.0.3/newtonsoft.json.13.0.3.nupkg
+  ```
+- **Dependencies**: the package ids of every dependency group of each new version. Version
+  ranges are ignored.
 
-None. The processor reads no `artifact.config` keys.
+The source is fixed to nuget.org, and no feed credentials are used. The SDK caches its
+answers (by default for 30 minutes), so a version published shortly before a run may
+only show up on a later one.
 
-## What it reports
+## Failures
 
-The processor calls `PackageMetadataResource.GetMetadataAsync(id, includePrerelease: true,
-includeUnlisted: false)` on the V3 source `https://api.nuget.org/v3/index.json`.
+| Problem | Result |
+| :--- | :--- |
+| A package that doesn't exist | No versions and no error: the SDK answers with an empty list |
+| The SDK returns no result at all | Retried |
+| HTTP and protocol errors from the SDK | Not retried |
+| A version without dependency groups | Not retried (`No versions found!`) |
 
-- **Versions**: every listed version, pre-releases included, keyed by
-  `Identity.Version.ToString()` (for example `13.0.3`). Unlisted versions are skipped.
-- **Files**: one per version, named `nupkg`. The URI is built by the processor rather than
-  taken from the metadata: `https://api.nuget.org/v3-flatcontainer/<id>/<version>/<id>.<version>.nupkg`,
-  all lower-cased. The module is `nuget`, so the file is stored as
-  `nuget/api.nuget.org/v3-flatcontainer/newtonsoft.json/13.0.3/newtonsoft.json.13.0.3.nupkg`.
-- **Dependencies**: the ids from every dependency group (all target frameworks) of each
-  version added in this run, with processor `nuget`. Version ranges are ignored.
-- **collect_requests**: none.
+## Limitations
 
-## Preview
-
-The preview handler runs the same lookup on a new artifact (request config ignored). It
-returns the result, or the exception message in `error`.
-
-## Environment
-
-Only the shared variables `BP_RABBIT_MQ_HOST`, `BP_RABBIT_MQ_USER`, `BP_RABBIT_MQ_PASS` and
-`BP_OTEL_HOST`. No feed credentials are used, and the source is fixed to nuget.org.
-
-## Failure behaviour
-
-- **Unknown package**: the SDK returns an empty list, so the processor reports no versions
-  and no error.
-- **SDK errors**: HTTP and protocol errors from the SDK propagate unchanged. They are not
-  retried, and the message is discarded.
-- **Null result**: a null metadata result raises `ArtifactTimeoutException`, which is retried.
-- **Null dependency groups**: null `DependencySets` raises
-  `ArtifactMetadataException("No versions found!")`, which is not retried.
+- Ids are compared case-sensitively, nuget.org's are not: `Newtonsoft.Json` and
+  `newtonsoft.json` are two artifacts that store the same files.

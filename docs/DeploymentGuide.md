@@ -8,7 +8,7 @@ collectors their files need.
 
 | Component | Used by | Notes |
 |-----------|---------|-------|
-| RabbitMQ | every service | Needs the **management plugin** (Status page, queue purge) and the **delayed message exchange plugin** (delayed redelivery of timed-out messages). The `masstransit/rabbitmq` image has both. Queues are created by the services; vhost `/`. |
+| RabbitMQ | every service | Needs the **management plugin** (Status page, queue purge) and the **delayed message exchange plugin** (delayed redelivery of timed-out messages). The `masstransit/rabbitmq` image has both. Queues are created by the services; vhost `/`. Raise `consumer_timeout` (30 minutes by default) if collectors handle downloads, images or repositories that take longer: RabbitMQ redelivers unfinished messages after it. |
 | MongoDB | API, gateway, scheduler | 4.4 or newer (the .NET driver 3.14 requires it). Database `backpack`, created on first write. |
 | Redis | API, gateway, scheduler | Holds the per-ingest dependency context; nothing in it needs a backup. |
 | S3-compatible storage | collectors | MinIO, SeaweedFS, Ceph, AWS S3, ... The bucket is created on first use if the key may do so. |
@@ -204,3 +204,6 @@ Backpack is usually deployed on a trusted internal network. Things to be aware o
 - Collectors fetch whatever URL a processor or a direct-collect artifact names. Use
   `requires_approval` for ecosystems where that matters, and an egress proxy if you need
   to restrict destinations.
+- Stored files keep the host they came from in their key. Only processors and
+  administrators can store a file somewhere else (a `storage_path`); see
+  [Storage path overrides](../STORAGE.md#storage-path-overrides).

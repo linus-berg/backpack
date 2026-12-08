@@ -1,90 +1,69 @@
-# Development infrastructure environment
-The `docker-compose.yml` in this directory will set up the surrounding
-infrastructure environment for development, or at least hopefully it does.
+# Development infrastructure
 
-It contains only the infrastructure (RabbitMQ, MongoDB, Redis, S3, a container
-registry, Keycloak and telemetry), not the Backpack services: run those from your
-IDE or with `dotnet run`, using their launch profiles. Addresses, credentials and the
-steps after `up` are in [Development Setup](../docs/DevelopmentSetup.md). For a stack
-that includes Backpack itself, see [`example/`](../example/README.md).
-
-## Run with `docker`
-Make sure that `docker` and `docker-compose` is installed on your machine. Then
-start the development environment with:
+`docker-compose.yml` here starts the infrastructure Backpack needs for development, and
+none of the Backpack services: run those from your IDE or with `dotnet run` (see
+[Development Setup](../docs/DevelopmentSetup.md)). For a stack that includes Backpack
+itself, see [`example/`](../example/README.md).
 
 ```console
-sudo docker-compose up
+docker compose up -d
 ```
 
-## S3 storage
-S3 compatible storage is provided by [SeaweedFS](https://github.com/seaweedfs/seaweedfs)
-(`bp-s3`, running `weed mini`):
+## What it runs
 
-| What            | Value                                    |
-|-----------------|------------------------------------------|
-| S3 endpoint     | `localhost:9000` (`http://bp-s3:9000` inside compose) |
-| Access key      | `backpack-local`                         |
-| Secret key      | `backpack-local`                         |
-| Buckets         | `backpack`, `docker-registry` (created on startup) |
-| Admin UI        | <http://localhost:9001> (`backpack-local` / `backpack-local`) |
+| Service | Address | Credentials |
+| :--- | :--- | :--- |
+| RabbitMQ (`masstransit/rabbitmq`) | `localhost:5672`, management UI <http://localhost:15672> | `guest` / `guest` |
+| MongoDB 7.0 | `localhost:27017` | `root` / `example` |
+| Mongo Express | <http://localhost:8081> | |
+| Redis Stack | `localhost:6379`, RedisInsight <http://localhost:8001> | `default` / `myverylongpassword` |
+| S3, SeaweedFS | `localhost:9000`, admin UI <http://localhost:9001> | `backpack-local` / `backpack-local` |
+| Container registry | `localhost:6000` | none; it stores images in the `docker-registry` bucket |
+| Keycloak 20 | <http://localhost:8090> | admin console `admin` / `admin`; realm user `admin` / `admin` |
+| Prometheus | <http://localhost:9090> | |
+| OpenTelemetry Collector | not published | |
 
-The region is not validated, so any `BP_S3_REGION` works. To create more
-buckets on startup, add them to the `-bucket=` argument of `bp-s3`. Data is
-stored in `./volumes/seaweedfs`.
+These match the services' defaults and launch profiles, so nothing needs configuring.
 
-## Run with `podman` in rootless mode on Fedora
-The development environment can be run with `podman` in rootless mode on Fedora
-as well.
+## On first start
 
-### Install and prepare
-Install `podman` with docker compatibility:
+Data is kept under `./volumes/`. When a volume is empty:
+
+- SeaweedFS creates the buckets `backpack` and `docker-registry` (add more to the
+  `-bucket=` argument of `bp-s3`). The region isn't checked, so any `BP_S3_REGION` works.
+- MongoDB runs `mongo-init.js`, which creates the `backpack` database and defines the
+  processors `npm`, `nuget`, `pypi`, `container`, `rancher`, `helm`, `galaxy`,
+  `jetbrains-plugins`, `jetbrains-ide`, the direct-collect `git` and `direct`, and `maven`,
+  which has no processor service yet. `terraform`, `huggingface` and `github-releases`
+  aren't defined; add them on the GUI's Processors page.
+- Keycloak imports `backpack-realm.json`: the realm `backpack` with the public client
+  `backpack` (redirect URIs and web origins `*`), its client role `Administrator`, and the
+  user `admin` (password `admin`), who has it.
+
+`mongo-init.js` and the Mongo credentials only take effect on an empty volume; delete
+`./volumes/mongo_data` to start over.
+
+`vars.env` is a sample environment for running Backpack services by hand; nothing reads it
+automatically.
+
+## Telemetry
+
+The OpenTelemetry Collector's ports aren't published, and its configuration exports traces
+to a Tempo service that isn't part of this file, so telemetry from services started with
+`dotnet run` goes nowhere. Set `BP_OTEL_HOST` to an empty string to turn it off, or publish
+the collector's gRPC port (4317) and point `BP_OTEL_HOST` there.
+
+## Rootless Podman (Fedora)
+
+The stack also runs with rootless Podman and Fedora's `docker-compose`:
 
 ```console
 sudo dnf install podman podman-docker docker-compose
-```
-
-> [!WARNING]
-> The above command assumes that you have NOT installed any `docker` RPMs from
-> outside the Fedora base repository. If so, you might need to remove them
-> before trying this rootless variant.
-
-> [!NOTE]
-> The package `docker-compose` referenced above is the one present in the
-> standard Fedora repository.
-
-Then enable the `podman` service in "user mode":
-
-```console
-systemctl --user enable podman.socket
-systemctl --user start podman.socket
-```
-
-and finally setup the docker environment variable to point to your local
-`podman` service:
-
-```console
+systemctl --user enable --now podman.socket
 export DOCKER_HOST=unix:///run/user/$UID/podman/podman.sock
+docker-compose up -d
 ```
 
-> [!NOTE]
-> The export of `DOCKER_HOST` need to be set in the terminal before you run
-> `docker-compose`. The `podman` service is persistent though, and will survive
-> reboots.
-
-> [!TIP]
-> If you add the export of `DOCKER_HOST` to your `~/.bashrc` the rootless
-> environment will survive reboots and/or new terminal sessions as well.
-
-
-### Run `docker-compose` with podman in rootless mode
-Now you start the APC development environment with:
-
-```console
-docker-compose up
-```
-
-> [!NOTE]
-> Since you are now running in rootless mode, you should not use `sudo` before
-> `docker-compose`.
-
-Stop the development environment with `Ctrl-C`.
+Install only Fedora's packages: Docker RPMs from other repositories can conflict. Set
+`DOCKER_HOST` in every terminal you run `docker-compose` from (or in `~/.bashrc`), and don't
+use `sudo`.

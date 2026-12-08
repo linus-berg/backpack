@@ -1,8 +1,28 @@
-# Architecture Diagrams
+# Architecture
+
+Backpack is a set of small services that only talk to each other through RabbitMQ queues.
+Each ecosystem has a **processor** that reads upstream metadata, and each download protocol a
+**collector** that fetches files; the **gateway** in between decides what changed and what
+to fetch next.
+
+## Rules the design follows
+
+- **Processors only read metadata.** Given an artifact ID, a processor reports every version,
+  the URL of every file, and the direct dependencies. It downloads nothing, keeps no state,
+  and never reads MongoDB or the bucket.
+- **Collectors only download and store.** They don't know about artifacts or versions: each
+  request is one URL, and the collector decides whether it already has it.
+- **The gateway is the only one that interprets results.** It compares a processor's answer
+  with MongoDB, stores what changed, and follows dependencies.
+- **Files are routed by URL scheme.** A file at `https://...` goes to `collector-https`, one
+  at `git://...` to `collector-git`, so adding a protocol means adding a collector, and
+  nothing else changes.
+- **Everything is collected unless you say otherwise.** Every version of an artifact, and of
+  everything it depends on; a filter narrows down one artifact's versions.
 
 ## Components
 
-Solid arrows are RabbitMQ messages (labelled with the queue), dashed arrows are other
+Solid arrows are RabbitMQ messages, labelled with their queue; dashed arrows are other
 connections.
 
 ```mermaid
@@ -23,7 +43,7 @@ flowchart LR
     end
 
     subgraph State
-        MONGO[("MongoDB<br/>artifacts, processors,<br/>schedules, events")]
+        MONGO[("MongoDB<br/>artifacts, processors,<br/>schedules, jobs, events")]
         REDIS[("Redis<br/>ingest contexts")]
         S3[(S3 bucket)]
         REG[(Container registry)]
@@ -43,6 +63,7 @@ flowchart LR
     GW -->|collector-router| ROUTER
     ROUTER -->|"collector-{scheme}"| COLL
     API -->|"collector-{scheme}<br/>(direct collect)"| COLL
+    SCHED -->|"collector-{scheme}<br/>(direct collect)"| COLL
     API -->|"processor-{id}-preview"| PROC
     API -->|"collector-router<br/>(validate)"| ROUTER
     API -->|system-event| GW
@@ -60,16 +81,15 @@ flowchart LR
     COLL -.->|container images| REG
 ```
 
-- The **API** is the only entry point for users. It writes artifacts and settings to
-  MongoDB and starts work by sending messages. Only previews wait for an answer
-  (request/response).
+- The **API** is the only entry point for people and scripts. It writes artifacts and
+  settings to MongoDB and starts work by sending messages; only previews wait for an answer.
 - **Tracker.Scheduler** runs the re-track schedules stored in MongoDB.
-- **Core.Gateway** is the only service that interprets processor results: it detects
-  changes, stores them, and fans out to the router and to dependencies.
-- **Processors** only read upstream metadata. **Collectors** only download and store.
-  Neither uses MongoDB or Redis.
-- `direct_collect` processors skip the gateway, processors and router: the artifact ID is
+- **Core.Gateway** detects changes, stores them, and fans out to the router and to
+  dependencies.
+- **Direct-collect** artifacts skip the gateway, processors and router: the artifact ID is
   the URL handed to a collector.
+- Re-tracking or validating many artifacts runs as a background job in the API or the
+  scheduler, one job at a time, tracked in MongoDB.
 
 ## Processing an artifact
 
@@ -112,5 +132,5 @@ sequenceDiagram
     end
 ```
 
-See [Troubleshooting](Troubleshooting.md) for each step in detail and
-[Storage Architecture](../STORAGE.md) for the object layout.
+[Troubleshooting](Troubleshooting.md#how-an-artifact-moves-through-the-system) walks through
+each step, and [Storage](../STORAGE.md) describes what ends up in the bucket.

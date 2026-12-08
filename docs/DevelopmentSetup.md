@@ -1,19 +1,18 @@
 # Development Setup
 
-This guide gets a local Backpack running: the infrastructure in containers, the .NET
-services from your IDE or the command line, and the GUI from its own repository.
+A local Backpack for development: the infrastructure in containers, the .NET services from
+your IDE or the command line, and the GUI from its own repository.
 
 ## Prerequisites
 
-- .NET 8 SDK (`global.json` pins 8.0.0 and rolls forward).
-- Docker with Compose, or rootless Podman with `docker-compose` (see `Compose/README.md`).
+- The .NET 8 SDK (`global.json` asks for 8.0.0 and rolls forward to newer SDKs).
+- Docker with Compose, or rootless Podman with `docker-compose` (see
+  [Compose](../Compose/README.md#rootless-podman-fedora)).
 - For the GUI ([backpack-gui](https://github.com/linus-berg/backpack-gui)): Node 20.19+ and
   Yarn 1.
-- Only for the services you run outside containers: `git` 2.31+ (Collector.Git) and
-  `skopeo` (Collector.Container, Collector.DockerArchive, Processor.Container) on your
-  `PATH`.
-- An IDE is optional. Every project has launch profiles (`Properties/launchSettings.json`),
-  which Rider, Visual Studio and `dotnet run` all use.
+- Only for the services that need them, when you run them outside a container: `git` 2.31+
+  (Collector.Git) and `skopeo` (Collector.Container, Collector.DockerArchive,
+  Processor.Container) on your `PATH`.
 
 ## 1. Start the infrastructure
 
@@ -23,49 +22,46 @@ docker compose up -d
 ```
 
 | Service | Address | Credentials |
-|---------|---------|-------------|
-| RabbitMQ (`bp-rabbitmq`) | `localhost:5672`, management UI <http://localhost:15672> | `guest` / `guest` |
-| MongoDB (`bp-mongo`) | `localhost:27017` | `root` / see `docker-compose.yml` |
+| :--- | :--- | :--- |
+| RabbitMQ | `localhost:5672`, management UI <http://localhost:15672> | `guest` / `guest` |
+| MongoDB | `localhost:27017` | `root` / `example` |
 | Mongo Express | <http://localhost:8081> | |
-| Redis Stack (`bp-ingest-redis`) | `localhost:6379`, RedisInsight <http://localhost:8001> | `default` / `myverylongpassword` |
-| S3, SeaweedFS (`bp-s3`) | `localhost:9000`, admin UI <http://localhost:9001> | `backpack-local` / `backpack-local` |
-| Container registry (`bp-internal-registry`) | `localhost:6000` | none; stores images in the `docker-registry` bucket |
-| Keycloak (`bp-keycloak`) | <http://localhost:8090> | admin console: `KEYCLOAK_ADMIN` in `docker-compose.yml` |
-| Prometheus, OpenTelemetry Collector | <http://localhost:9090> | the collector's OTLP ports aren't published |
+| Redis Stack | `localhost:6379`, RedisInsight <http://localhost:8001> | `default` / `myverylongpassword` |
+| S3 (SeaweedFS) | `localhost:9000`, admin UI <http://localhost:9001> | `backpack-local` / `backpack-local` |
+| Container registry | `localhost:6000` | none |
+| Keycloak | <http://localhost:8090> | admin console `admin` / `admin` |
 
-Data is kept under `Compose/volumes/`. On first start:
-
-- SeaweedFS creates the buckets `backpack` and `docker-registry`.
-- MongoDB runs `Compose/mongo-init.js`, which creates the `backpack` database and seeds
-  a few processor definitions.
-- Keycloak imports `Compose/backpack-realm.json`: a realm `backpack` with a public client
-  `backpack` (redirect URIs and web origins `*`), a client role `Administrator`, and a user
-  `admin` that has it. If you don't know that user's password, reset it in the Keycloak
-  admin console (realm *backpack* → Users → admin → Credentials).
+On first start, SeaweedFS creates the buckets, MongoDB defines the processors from
+`mongo-init.js`, and Keycloak imports the realm `backpack` with the user `admin` (password
+`admin`), who is an administrator. [Compose](../Compose/README.md) has the details.
 
 ## 2. Run the backend services
 
-Every service has a launch profile in `<Project>/Properties/launchSettings.json` that points
-it at the Compose stack (`localhost`, the credentials above, `BP_S3_ENDPOINT=localhost:9000`,
-`BP_COLLECTOR_CONTAINER_REGISTRY=localhost:6000`, and so on). `dotnet run` uses it
-automatically:
+Most services have a launch profile (`<Project>/Properties/launchSettings.json`) that points
+them at this stack, and `dotnet run`, Rider and Visual Studio all use it. Processor.Galaxy and
+Processor.HuggingFace have none, but their defaults (`localhost`, `guest`) reach the same
+stack.
 
 ```bash
-dotnet run --project Integration.API     # http://localhost:8004 (Swagger at /swagger)
+dotnet run --project Integration.API     # http://localhost:8004, Swagger at /swagger
 dotnet run --project Core.Gateway
 dotnet run --project Collector.Router
-dotnet run --project Processor.Npm       # any processors you need
-dotnet run --project Collector.Http      # and the collectors they use
-dotnet run --project Tracker.Scheduler   # only for scheduled re-tracking
+dotnet run --project Processor.Npm       # the processors you need
+dotnet run --project Collector.Http      # and the collectors their files go to
+dotnet run --project Tracker.Scheduler   # only for scheduled re-tracks
 ```
 
-These five are the smallest set that takes an npm package from "added" to "in the bucket".
-Anything a variable doesn't override falls back to the defaults in
+The first five are the smallest set that takes an npm package from "added" to "in the
+bucket". What a profile doesn't set falls back to the defaults in
 [Configuration](Configuration.md).
 
-The launch profiles set `BP_OTEL_HOST` to a port nothing listens on, so telemetry export
-silently fails. Set it to an empty string to turn it off, or publish the OpenTelemetry
-Collector's ports and point it there.
+- **Health ports.** Every service except the API serves its health endpoint on port 8080
+  by default. On one machine only the first gets it; the others log
+  `Health endpoint not started on port 8080` and run without it. Give each its own
+  `BP_HEALTH_PORT` if you need them.
+- **Telemetry.** The services try to export telemetry to a collector that isn't reachable
+  (see [Compose](../Compose/README.md#telemetry)), which fails silently. Set `BP_OTEL_HOST`
+  to an empty string to turn it off.
 
 ## 3. Run the GUI
 
@@ -75,22 +71,19 @@ yarn install
 yarn start        # http://localhost:3000
 ```
 
-The GUI calls the API at `<same host>:8004/api` and signs in through the OIDC settings it
-gets from `GET /api/auth/oidc`. Open it on `localhost` so both resolve.
+The GUI calls the API at `<same host>:8004/api` and signs in with the OIDC settings it gets
+from `GET /api/auth/oidc`. Open it on `localhost` so both resolve.
 
 ## 4. Try it
 
-1. Sign in as `admin`.
-2. On the Processors page, check that `npm` exists. Its `_id` has to match the queue name
-   the processor registers (`processor-npm`).
+1. Sign in as `admin` / `admin`.
+2. On the Processors page, check that `npm` is defined. Its ID has to match the queue the
+   processor reads (`processor-npm`).
 3. Add an artifact, e.g. `left-pad` for `npm`.
-4. Watch the Status page: messages pass through `processor-npm`, `gateway-ingest-processed`,
-   `collector-router` and `collector-https`.
-5. The files appear in the `backpack` bucket under `npm/registry.npmjs.org/...` (SeaweedFS
+4. Watch the Status page: messages pass through `processor-npm`,
+   `gateway-ingest-processed`, `collector-router` and `collector-https`.
+5. The files appear in the `backpack` bucket under `npm/registry.npmjs.org/...` (SeaweedFS's
    admin UI at <http://localhost:9001>).
 
-If something stops along the way, see [Troubleshooting](Troubleshooting.md).
-
-## Writing a new processor
-
-See the [Processor Development Guide](ProcessorDevelopment.md).
+If something stops along the way, see [Troubleshooting](Troubleshooting.md). To add an
+ecosystem, see [Processor Development](ProcessorDevelopment.md).

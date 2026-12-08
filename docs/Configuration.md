@@ -27,9 +27,9 @@ port; an OpenTelemetry Collector receives gRPC on 4317, so set e.g.
 `http://otel-collector:4317`.
 
 What is exported: traces and metrics from every service except Processor.Pypi, which
-doesn't set up telemetry. Logs only from Core.Gateway, Collector.Git and processors
-generated from the template, which send them to OTLP and the console. Every other service logs to the console only, and
-Integration.API additionally to a file.
+doesn't set up telemetry. Logs only from Core.Gateway, Collector.Git and the processors
+built from the template (Processor.Galaxy), which send them to OTLP and the console. Every
+other service logs to the console only, and Integration.API also to a file.
 
 ## Integration.API, Core.Gateway and Tracker.Scheduler
 
@@ -78,7 +78,7 @@ Uploads whose source can't be rewound (HTTP response bodies, for example) are fi
 buffered in full in the system temp directory (`TMPDIR`, usually `/tmp`), so collectors
 need temporary space for the largest file they download.
 
-How objects are named is described in [Storage Architecture](../STORAGE.md).
+How objects are named is described in [Storage](../STORAGE.md).
 
 Integration.API takes the same variables, optionally: with `BP_S3_ENDPOINT` and the four
 others set, the GUI's Status page shows whether the bucket is reachable. The API only
@@ -90,13 +90,13 @@ collectors' settings to it.
 | Variable                          | Read by | Default | Notes |
 |-----------------------------------|---------|---------|-------|
 | `BP_COLLECTOR_DIRECTORY`          | Collector.Git, Collector.DockerArchive | `/data/` | Local working directory; each collector uses a subdirectory (`git/`, `docker-archive/`). Use a persistent volume for Git, which keeps its clones there between runs. Collector.DockerArchive needs room for the largest image with all its platforms. |
-| `BP_COLLECTOR_HTTP_DELTA`         | Collector.Http, Collector.Huggingface | `true` | `true` records a delta link for every newly collected file; see [Delta links](../STORAGE.md#delta-links). |
+| `BP_COLLECTOR_HTTP_DELTA`         | Collector.Http, Collector.Huggingface | `true` | Exactly `true` records delta links for newly stored files; see [Delta links](../STORAGE.md#delta-links). |
 | `BP_COLLECTOR_HTTP_MODE`          | Collector.Http | `lake` | Read but currently has no effect. |
 | `BP_COLLECTOR_CONTAINER_REGISTRY` | Collector.Container (via Library.Skopeo) | — | **Required**; read for every request, which fails if it's unset. The registry images are copied to, e.g. `registry.internal:5000`. |
 | `BP_HF_TOKEN`                     | Collector.Huggingface | — | Optional Hugging Face token, needed for gated and private models. |
 | `BP_CREDENTIALS_FILE`             | Collector.Git | — | JSON file with per-host credentials for private repositories. See `Collector.Git/README.md`. |
-| `HTTPS_PROXY`                     | Collector.Git | — | Passed to `git` as `http.proxy`. |
-| `GITHUB_API_KEY`                  | Library.Github (Processor.Github.Releases) | — | Optional GitHub token. Unauthenticated requests are heavily rate limited. |
+| `HTTPS_PROXY`                     | Collector.Git | — | Passed to `git` as `http.proxy`. The .NET services and `skopeo` also honour `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. |
+| `GITHUB_API_KEY`                  | Library.Github (Processor.Github.Releases, Processor.Rancher) | — | Optional GitHub token for listing releases. Without it, GitHub allows 60 requests an hour. |
 | `ARTIFACTHUB_API_KEY_ID`, `ARTIFACTHUB_API_KEY_SECRET` | Processor.Helm | — | Optional Artifact Hub API key. |
 | `BP_GALAXY_API_URL`               | Processor.Galaxy | `https://galaxy.ansible.com/api/` | Galaxy API root. Read at startup; a value that isn't an absolute URL stops the service. |
 | `SCHEDULE_FILE`                   | Tracker.Scheduler | — | Optional schedule file; see `Tracker.Scheduler/README.md`. |
@@ -126,8 +126,9 @@ its service is running.
 
 Creating a processor through the API (`POST /api/processor`) sets only the ID and flags;
 `direct_collect`, the description and `config` are set with `POST /api/processor/update`,
-which is what the GUI's processor editor does. The development stack seeds a few
-definitions from `Compose/mongo-init.js`.
+which is what the GUI's processor editor does. The development stack seeds most
+definitions from `Compose/mongo-init.js` (see [Compose](../Compose/README.md#on-first-start));
+its `maven` definition has no processor service yet.
 
 ## Schedules
 

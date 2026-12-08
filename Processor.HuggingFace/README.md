@@ -1,80 +1,59 @@
 # Processor.HuggingFace
 
-Mirrors Hugging Face Hub model repositories. The processor reports a single version, the
-model's current commit, with one file for each file in the repository. Collector.Huggingface
-downloads the files. Image: `ghcr.io/linus-berg/backpack/processor/huggingface`.
+Mirrors Hugging Face Hub models: every file of a model's current commit. Collector.Huggingface
+downloads them.
 
-## Queues
+| | |
+| :--- | :--- |
+| Processor ID | `huggingface` |
+| Artifact ID | The model id from its URL: `openai-community/gpt2`. Models only; datasets and Spaces are not supported. |
+| Settings | None |
+| Files | One per file in the model repository, collected by Collector.Huggingface (`hf://`) |
+| Dependencies | None |
+| Image | `ghcr.io/linus-berg/backpack/processor/huggingface` |
 
-| Queue | Handles | Concurrency |
-| :--- | :--- | :--- |
-| `processor-huggingface` | `ArtifactProcessRequest`, replies `ArtifactProcessedRequest` to `gateway-ingest-processed` | 10 |
-| `processor-huggingface-preview` | `ArtifactPreviewRequest`, responds with `ArtifactPreviewResponse` | 10 |
+Queues, previews, shared settings and retries work the same for every processor; see
+[What every processor has in common](../docs/ServiceInventory.md#what-every-processor-has-in-common).
+The Compose seed data has no `huggingface` definition; add one before using it.
 
-The processor document in `backpack-processors` must have `_id: "huggingface"`.
-Compose/mongo-init.js doesn't create it.
+## How it works
 
-## Artifact ID
+One request, `GET https://huggingface.co/api/models/<id>` (60 second timeout).
 
-The model id as it appears in the Hub URL, for example `openai-community/gpt2`. Only
-models are supported, because the lookup goes to `/api/models/<id>`. Datasets and Spaces are
-not.
+- **Version**: exactly one, the commit `sha` the API returns. Earlier versions are removed
+  from the artifact first, so when the model changes the previous commit disappears.
+- **Files**: one per entry in `siblings`, named by its path in the repository
+  (`config.json`, `onnx/model.onnx`), with the URI
+  `hf://<model>/<path>?revision=<sha>&modelId=<model>`, where `<model>` is the id the API
+  returns.
 
-## Configuration
+Collector.Huggingface downloads `https://huggingface.co/<model>/resolve/<sha>/<path>`
+and stores it under the module `huggingface`:
 
-None. The processor reads no `artifact.config` keys.
+```text
+hf://openai-community/gpt2/config.json?revision=<sha>&modelId=openai-community/gpt2
+→ huggingface/openai-community/gpt2/config.json
+```
 
-## What it reports
+Private models can't be added, because the processor sends no token. Downloading the files
+of gated models needs `BP_HF_TOKEN` on the collector (see its README).
 
-The processor sends one unauthenticated request: `GET https://huggingface.co/api/models/<id>`.
+## Failures
 
-- **Versions**: exactly one, keyed by the `sha` the API returns. Existing versions are
-  removed first (HuggingFace.cs:51). When the model changes, the previous commit therefore
-  disappears from the artifact.
-- **Files**: one per entry in `siblings`. The name is `rfilename`, the file's path in the
-  repository (for example `config.json` or `onnx/model.onnx`). The URI is
-  `hf://<id>/<rfilename>?revision=<sha>&modelId=<id>`. The folder is empty, so the module is
-  `huggingface`.
-- **Download**: the `hf` scheme routes each file to `collector-hf` (Collector.Huggingface).
-  It downloads `https://huggingface.co/<id>/resolve/<sha>/<rfilename>` and stores it at
-  `<module>/<URI host><URI path>`, for example
-  `huggingface/openai-community/gpt2/config.json`.
-- **Dependencies** and **collect_requests**: none.
-
-## Preview
-
-The preview handler runs the same lookup on a new artifact (request config ignored). A
-failure is returned as the preview's error, e.g. `<id>: Hugging Face has no public model with
-this id (HTTP 401)` for a mistyped id or a pasted URL.
-
-## Environment
-
-- The shared variables `BP_RABBIT_MQ_HOST`, `BP_RABBIT_MQ_USER`, `BP_RABBIT_MQ_PASS` and
-  `BP_OTEL_HOST`.
-- The processor sends no token, so private models are not visible to it.
-- `BP_HF_TOKEN` is read only by Collector.Huggingface, for downloads.
-
-## Failure behaviour
-
-The metadata call (60 s timeout) is checked answer by answer, and the artifact is left
-unchanged whenever it fails:
-
-| Answer | Thrown | Retried |
-| :--- | :--- | :--- |
-| No answer in time; 408 | `ArtifactTimeoutException` | yes |
-| Unreachable (connection, DNS, TLS); 425, 5xx | `ArtifactUpstreamException` | yes |
-| 429, or 503 with `Retry-After` | `ArtifactRateLimitedException` | later only (redelivery) |
-| 401 or 404: no public model with this id (Hugging Face answers 401 for a model that doesn't exist, too) | `ArtifactMetadataException` | no |
-| Another 4xx, an unreadable body, or no `sha` | `ArtifactMetadataException` | no |
+| Answer | Result |
+| :--- | :--- |
+| No answer in time, or 408 | Retried |
+| Unreachable (connection, DNS, TLS), 425 or 5xx | Retried |
+| 429, or 503 with `Retry-After` | Retried later |
+| 401 or 404 (Hugging Face answers 401 for a model that doesn't exist, too) | Not retried; the preview says "no public model with this id" |
+| Another 4xx, an unreadable answer, or no `sha` | Not retried |
 
 ## Limitations
 
-- **All files are collected.** There is no include or exclude pattern, and the artifact
-  filter is matched against the commit sha, not against file names.
-- **Semver filters fail.** With `filter_type` `SEMVER_RANGE`, the sha fails to parse in
-  Collector.Router and the route request faults.
-- **Keys don't include the revision.** A new commit overwrites the stored files under the
-  same keys. Collector.Huggingface compares ETags to decide whether to download again.
-- **Organisation names are lower-cased in keys.** `System.Uri` lower-cases the URI host, so
-  `Qwen/Qwen2.5-7B-Instruct` is stored under
-  `huggingface/qwen/Qwen2.5-7B-Instruct/...`.
+- Every file is collected: there's no include or exclude pattern, and the artifact's
+  filter is matched against the commit sha, not file names.
+- A `SEMVER_RANGE` filter fails on the sha, and then nothing is routed.
+- Keys don't contain the revision: a new commit's files replace the previous ones under
+  the same keys (the collector re-downloads files whose ETag changed).
+- The organisation is lower-cased in keys, because URI hosts are:
+  `Qwen/Qwen2.5-7B-Instruct` is stored under `huggingface/qwen/Qwen2.5-7B-Instruct/`.

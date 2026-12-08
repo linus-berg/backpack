@@ -14,7 +14,7 @@ processor.
 | `id`           | string | Identifier within the ecosystem, e.g. `lodash`, `Newtonsoft.Json`, `docker.io/library/alpine`. For direct-collect processors, the URL to collect. |
 | `processor`    | string | Processor ID, e.g. `npm`. |
 | `filter`       | string | Which versions to collect. Empty means all. |
-| `filter_type`  | enum `ArtifactFilterType` | `0` = `REGEX` (default; .NET regular expression, unanchored, matched against the version string), `1` = `SEMVER_RANGE` (e.g. `>=4.0.0 <5.0.0`; every version string must be semver, or nothing is routed). |
+| `filter_type`  | enum `ArtifactFilterType` | `0` = `REGEX` (default; .NET regular expression, unanchored, matched against the version string), `1` = `SEMVER_RANGE` (e.g. `>=4.0.0 <5.0.0`; every version string must be semver, or nothing is routed, and pre-releases are left out unless the range names one). |
 | `status`       | enum `ArtifactStatus` | Always `0` (`PROCESSING`); not used. |
 | `root`         | bool | `true` for artifacts someone added; `false` for artifacts that are only there as dependencies. Re-tracking covers roots only. |
 | `versions`     | map string → `ArtifactVersion` | Every version the processor found, keyed by version string. |

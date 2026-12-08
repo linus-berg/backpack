@@ -1,83 +1,73 @@
 # Processor.Rancher
 
 Mirrors the container images listed in a GitHub release asset, such as Rancher's
-`rancher-images.txt`. For each release that has the configured asset, the processor
-downloads the list and reports every line as a container image. Collector.Container copies
-those images into a registry. Image: `ghcr.io/linus-berg/backpack/processor/rancher`.
+`rancher-images.txt`. Each release becomes a version, and every image in its list is copied
+into your registry by Collector.Container. Nothing is stored in S3.
 
-## Queues
+| | |
+| :--- | :--- |
+| Processor ID | `rancher` |
+| Artifact ID | The GitHub repository, `<owner>/<repo>`: `rancher/rancher` |
+| Settings | `file` (required, per artifact); optional `GITHUB_API_KEY` |
+| Files | One per image in the list, copied by Collector.Container (`docker://`) |
+| Dependencies | None |
+| Image | `ghcr.io/linus-berg/backpack/processor/rancher` |
 
-| Queue | Handles | Concurrency |
-| :--- | :--- | :--- |
-| `processor-rancher` | `ArtifactProcessRequest`, replies `ArtifactProcessedRequest` to `gateway-ingest-processed` | 10 |
-| `processor-rancher-preview` | `ArtifactPreviewRequest`, responds with `ArtifactPreviewResponse` | 10 |
+Queues, previews, shared settings and retries work the same for every processor; see
+[What every processor has in common](../docs/ServiceInventory.md#what-every-processor-has-in-common).
 
-## Artifact ID
+## Settings
 
-The GitHub repository as `<owner>/<repo>`, for example `rancher/rancher`.
+| `artifact.config` key | Meaning |
+| :--- | :--- |
+| `file` | The exact, case-sensitive name of the release asset that lists the images, e.g. `rancher-images.txt` |
 
-## Configuration
-
-| Key | Required | Meaning |
-| :--- | :--- | :--- |
-| `file` | yes | Exact, case-sensitive name of the release asset that holds the image list, for example `rancher-images.txt`. |
-
-Processor document, as in Compose/mongo-init.js:
+The Compose seed data defines it like this:
 
 ```json
 {
   "_id": "rancher",
   "config": {
-    "file": { "key": "file", "type": "string", "name": "File name in github release", "placeholder": "rancher-images.txt" }
+    "file": { "key": "file", "type": "string", "name": "File name in github release", "placeholder": "" }
   },
-  "direct_collect": false
+  "direct_collect": false,
+  "description": ""
 }
 ```
 
-## What it reports
+`GITHUB_API_KEY` is only used to list releases (see [Library.Github](../Library.Github/README.md));
+the image list itself is downloaded anonymously.
 
-Releases come from Library.Github: newest first, drafts and prereleases dropped, stopping
-after about 100 releases. For each release whose tag isn't on the artifact yet and that has
-an asset named `file`, the processor sends an anonymous `GET` to the asset's
-`browser_download_url`.
+## How it works
 
-- **Versions**: `tag_name`. A release without the asset is skipped and not recorded, so it
-  is checked again on every run.
-- **Files**: one per non-empty line of the list, named after the line as written. The URI is
-  `docker://<line>` if the line contains `docker.io`, otherwise `docker://docker.io/<line>`.
-- **Where files go**: the files are routed to `collector-docker` (Collector.Container),
-  which ignores the module. For example, `rancher/rancher:v2.9.0` is copied to
-  `<BP_COLLECTOR_CONTAINER_REGISTRY>/docker.io/rancher/rancher:v2.9.0`. Nothing is stored
-  in S3.
-- **Dependencies** and **collect_requests**: none.
+Library.Github lists the releases, newest first, without drafts and prereleases, up to
+about 100. For each release whose tag the artifact doesn't have and that has an asset
+named `file`, the processor downloads that asset.
 
-## Preview
+- **Versions**: the release's `tag_name`. A release without the asset isn't recorded, so
+  it's checked again on every run.
+- **Files**: one per non-empty line, named after the line. The URI is `docker://<line>`
+  when the line contains `docker.io`, otherwise `docker://docker.io/<line>`. For example,
+  `rancher/rancher:v2.9.0` is copied to
+  `<BP_COLLECTOR_CONTAINER_REGISTRY>/docker.io/rancher/rancher:v2.9.0`.
 
-Preview does not work. The preview handler builds the artifact without the request's
-`config` (Consumer.cs:23-27), so `artifact.config["file"]` throws. Every preview returns
-"The given key 'file' was not present in the dictionary."
+## Failures
 
-## Environment
+All releases are handled in one message, so one failure loses the run. Nothing here is
+retried:
 
-- The shared variables `BP_RABBIT_MQ_HOST`, `BP_RABBIT_MQ_USER`, `BP_RABBIT_MQ_PASS` and
-  `BP_OTEL_HOST`.
-- `GITHUB_API_KEY` (optional): used only for the release listing (see
-  Library.Github/README.md). The asset download is always anonymous.
-
-## Failure behaviour
-
-All releases are handled in one message. One failure therefore loses the whole run, and no
-new versions are recorded. None of these failures is retried, and each faulted message is
-discarded:
-
-- **GitHub API errors** are rethrown unchanged by Library.Github.
-- **A failed asset download** throws from RestSharp.
-- **A null response body** raises `ArtifactMetadataException`.
-- **A missing `file` key** throws `KeyNotFoundException`.
+| Problem | Result |
+| :--- | :--- |
+| GitHub API errors | Not retried |
+| The image list can't be downloaded | Not retried |
+| An empty answer for the list | Not retried |
+| No `file` key | Not retried |
 
 ## Limitations
 
-- Images from other registries get the wrong prefix if their reference doesn't contain
-  `docker.io`. For example, `quay.io/org/img:1` becomes `docker://docker.io/quay.io/org/img:1`.
-- Lines are split on `\n` only and are not trimmed.
-- Collector.Container skips images that already exist in the target registry.
+- **Preview doesn't work.** It ignores the request's config, so every preview fails with
+  "The given key 'file' was not present in the dictionary." (once GitHub has answered).
+- An image from another registry gets the wrong prefix unless its line contains
+  `docker.io`: `quay.io/org/img:1` becomes `docker://docker.io/quay.io/org/img:1`.
+- Lines are split on `\n` only and not trimmed.
+- Collector.Container skips images the registry already has.

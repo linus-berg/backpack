@@ -1,31 +1,30 @@
 # Processor.Github.Releases
 
-Mirrors selected assets of GitHub releases. Each release that is neither a draft nor a
-prerelease becomes a version. Its files are the release assets whose names match one of the
-configured regular expressions, plus the source tarball if requested. Image:
-`ghcr.io/linus-berg/backpack/processor/github-releases`.
+Mirrors selected assets of a GitHub repository's releases, and optionally their source
+tarballs. Each release that is neither a draft nor a prerelease becomes a version.
 
-## Queues
+| | |
+| :--- | :--- |
+| Processor ID | `github-releases` |
+| Artifact ID | The repository, `<owner>/<repo>`: `cli/cli` |
+| Settings | `files` (required) and `include_source` per artifact; optional `GITHUB_API_KEY` |
+| Files | The matching assets of each release, collected by Collector.Http |
+| Dependencies | None |
+| Image | `ghcr.io/linus-berg/backpack/processor/github-releases` |
 
-| Queue | Handles | Concurrency |
+Queues, previews, shared settings and retries work the same for every processor; see
+[What every processor has in common](../docs/ServiceInventory.md#what-every-processor-has-in-common).
+The Compose seed data has no `github-releases` definition; add one before using it.
+
+## Settings
+
+| `artifact.config` key | Required | Meaning |
 | :--- | :--- | :--- |
-| `processor-github-releases` | `ArtifactProcessRequest`, replies `ArtifactProcessedRequest` to `gateway-ingest-processed` | 10 |
-| `processor-github-releases-preview` | `ArtifactPreviewRequest`, responds with `ArtifactPreviewResponse` | 10 |
+| `files` | yes | `;`-separated .NET regular expressions, matched against asset names. They aren't anchored unless you add `^`/`$`, and an asset is included if any of them matches. An empty element matches everything, so a trailing `;` selects every asset. |
+| `include_source` | no | `true` (any case) adds the release's source tarball as `source_tar`. |
 
-## Artifact ID
-
-`<owner>/<repo>`, for example `cli/cli`.
-
-## Configuration
-
-| Key | Required | Meaning |
-| :--- | :--- | :--- |
-| `files` | yes | `;`-separated .NET regular expressions matched against asset names with `Regex.IsMatch`. Matching is unanchored unless you add `^`/`$`. An asset is included if any expression matches. |
-| `include_source` | no | If `true` (case-insensitive), adds the release's source tarball as file `source_tar`. Any other value, or no value, adds nothing. |
-
-The backend fills in no defaults. If `files` is missing, processing fails with
-`KeyNotFoundException`. An empty element matches every asset, so a trailing `;`, as in
-`^gh_.*_linux_amd64\.tar\.gz$;`, selects all assets. Processor document:
+There are no defaults: without `files`, processing fails. A processor definition that
+offers both in the GUI's add form:
 
 ```json
 {
@@ -38,43 +37,37 @@ The backend fills in no defaults. If `files` is missing, processing fails with
 }
 ```
 
-## What it reports
+`GITHUB_API_KEY` is a GitHub token for listing releases; without it GitHub allows 60
+requests an hour. Collector.Http doesn't use it for the downloads. See
+[Library.Github](../Library.Github/README.md).
 
-Releases come from Library.Github: newest first, drafts and prereleases dropped, stopping
-after about 100 releases.
+## How it works
 
-- **Versions**: `tag_name`. If a tag is already on the artifact, its stored file list is
-  kept, because `AddVersion` doesn't overwrite (GithubReleases.cs:62). Changing `files` later
-  therefore only affects new releases. A release with no matching asset is still added, with
-  no files.
-- **Files**: the name is the last path segment of `browser_download_url`, the URI is
-  `browser_download_url`, and the folder is empty, so the module is `github-releases`.
-  `https://github.com/cli/cli/releases/download/v2.40.0/gh_2.40.0_linux_amd64.tar.gz` is
-  stored as
-  `github-releases/github.com/cli/cli/releases/download/v2.40.0/gh_2.40.0_linux_amd64.tar.gz`.
-- **Source tarball**: `source_tar` uses `tarball_url`
-  (`https://api.github.com/repos/cli/cli/tarball/v2.40.0`). It is stored as
-  `github-releases/api.github.com/repos/cli/cli/tarball/v2.40.0`, with no file extension.
-- **Dependencies** and **collect_requests**: none.
+Library.Github lists the releases, newest first, without drafts and prereleases, and stops
+after about 100. Releases are listed before `files` is read, so a missing `files` key
+still costs the GitHub requests.
 
-## Preview
+- **Versions**: each release's `tag_name`. A tag already on the artifact keeps the files
+  it was stored with, so changing `files` only affects new releases. A release with no
+  matching asset is still added, with no files.
+- **Files**: each matching asset, named after the last segment of its URL:
 
-Preview uses the `config` sent with the request, so `files` must be filled in. If it isn't,
-the preview returns the error "The given key 'files' was not present in the dictionary."
+  ```text
+  https://github.com/cli/cli/releases/download/v2.40.0/gh_2.40.0_linux_amd64.tar.gz
+  → github-releases/github.com/cli/cli/releases/download/v2.40.0/gh_2.40.0_linux_amd64.tar.gz
+  ```
+- **Source tarball**: `source_tar` is `https://api.github.com/repos/<repo>/tarball/<tag>`,
+  stored as `github-releases/api.github.com/repos/cli/cli/tarball/v2.40.0`, without a
+  file extension.
 
-## Environment
+The preview uses the request's config, so `files` has to be filled in.
 
-- The shared variables `BP_RABBIT_MQ_HOST`, `BP_RABBIT_MQ_USER`, `BP_RABBIT_MQ_PASS` and
-  `BP_OTEL_HOST`.
-- `GITHUB_API_KEY` (optional): a token for api.github.com, described in
-  Library.Github/README.md. Without it, release listing is anonymous and subject to GitHub's
-  low anonymous rate limit. Asset downloads by Collector.Http don't use it.
+## Failures
 
-## Failure behaviour
+Nothing here is retried:
 
-None of these failures is retried, and each faulted message is discarded:
-
-- **GitHub API errors** (unknown repository, rate limiting, network) are rethrown unchanged
-  by Library.Github.
-- **Invalid regular expressions** throw `ArgumentException`.
-- **A missing `files` key** throws `KeyNotFoundException`.
+| Problem | Result |
+| :--- | :--- |
+| GitHub API errors: unknown repository, rate limit, network | Not retried |
+| An invalid regular expression in `files` | Not retried |
+| No `files` key | Not retried (`The given key 'files' was not present in the dictionary.`) |

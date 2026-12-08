@@ -20,8 +20,9 @@ Terms used throughout the Backpack code and documentation.
 - **Collector.Router**: Applies an artifact's version filter and sends one collect request
   per file to the collector for the file's URL scheme.
 - **Collector**: A protocol-specific service that downloads files and stores them:
-  HTTP(S), Git, container images, Hugging Face, wget mirrors. Its queue is
-  `collector-<scheme>`, e.g. `collector-https`.
+  HTTP(S) files, Git repositories, container images (into a registry, or as OCI archives in
+  the bucket), Hugging Face models, websites. Its queue is `collector-<scheme>`, e.g.
+  `collector-https`.
 - **Tracker.Scheduler**: Runs re-track schedules, one cron expression per processor, using
   Quartz.NET.
 
@@ -44,8 +45,13 @@ Terms used throughout the Backpack code and documentation.
 - **Re-track**: Processing root artifacts again (one artifact, one processor, or
   everything) to pick up new versions. Schedules do this per processor.
 - **Validate**: Routing an artifact's stored versions to the collectors again, without
-  asking the processor, to fill in missing files. *Force* re-collects existing files of
-  direct-collect artifacts.
+  asking the processor, to fill in missing files.
+- **Force collect**: Validating a direct-collect artifact with *force*, so the collector
+  downloads it again even if it's stored, e.g. to refresh a moving tag such as `latest`.
+  Nothing else sends *force*.
+- **Job**: A re-track or validation of many artifacts (one processor, or all), run in the
+  background and tracked in MongoDB; only one runs at a time. The GUI's Jobs page shows
+  them.
 - **Direct collect**: A processor flag: the artifact ID is itself a URL (e.g.
   `git://github.com/owner/repo`) that goes straight to a collector, without a processor.
 - **External processor**: A processor flag (`is_external`): artifacts are only recorded,
@@ -60,11 +66,11 @@ Terms used throughout the Backpack code and documentation.
 - **Storage path**: An optional per-file override of the `<host><path>` part of the object
   key, so that a file downloaded from a mirror is stored where the original would be
   (`<module>/<storage_path>`). See
-  [Storage Architecture](../STORAGE.md#storage-path-overrides).
-- **Delta link**: A small object under `delta/<module>/<yyyy_MM_dd>/` recorded for every
-  newly collected file, pointing at the file's key. Listing one day's delta folder gives
+  [Storage](../STORAGE.md#storage-path-overrides).
+- **Delta link**: A small object under `delta/<module>/<yyyy_MM_dd>/` recorded for newly
+  stored files, pointing at the file's key. Listing one day's delta folder gives
   everything that was added that day, which is what you need to carry across an air gap
-  incrementally. See [Storage Architecture](../STORAGE.md#delta-links).
+  incrementally. See [Storage](../STORAGE.md#delta-links).
 - **Air gap**: A network with no connection to the internet. Backpack runs outside it,
   collects into storage, and the stored files are transferred in.
 

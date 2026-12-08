@@ -1,76 +1,76 @@
 # Backpack.GitUnpack
 
-Standalone worker for the receiving side of a transfer. It takes the git bundles produced by
-Collector.Git out of an input directory and applies them to bare mirror repositories. It then
-runs `git update-server-info` so a plain static web server can serve the mirrors ("dumb HTTP").
-It does not use RabbitMQ, MongoDB, Redis or S3, and it does not serve HTTP itself.
+A standalone tool for the receiving side of a transfer: it applies the Git bundles made by
+[Collector.Git](../Collector.Git/README.md) to bare mirror repositories, then runs
+`git update-server-info`, so any static web server can serve the mirrors ("dumb HTTP"). It
+uses no RabbitMQ, MongoDB, Redis or S3, and serves nothing itself.
 
-Collector.Git writes each bundle (`git bundle create --all`) to the bucket key
-`git/<host>/<owner path>/<repository>`, e.g. `git/github.com/linus-berg/ATM.Npm`. Copy the
-contents of the `git/` prefix into the input directory, keeping that layout.
+| | |
+| :--- | :--- |
+| Input | The `git/` prefix of the bucket, copied with its layout |
+| Output | Bare mirrors, one per repository |
+| Image | `ghcr.io/linus-berg/backpack/git-unpack` |
 
-## Directory layout
+Collector.Git stores each bundle at `git/<host>/<owner path>/<repository>`, e.g.
+`git/github.com/linus-berg/ATM.Npm`. Copy everything below `git/` into the input directory,
+keeping that layout.
 
+## Directories
+
+```text
+$GIT_BUNDLE_INPUT/github.com/linus-berg/ATM.Npm     a bundle waiting to be applied
+$GIT_BUNDLE_REPOS/github.com/linus-berg/ATM.Npm/    the bare mirror; serve this over HTTP
+$GIT_BUNDLE_ARCHIVE/github.com/linus-berg/ATM.Npm   the last bundle applied
 ```
-$GIT_BUNDLE_INPUT/github.com/linus-berg/ATM.Npm     bundle file waiting to be applied
-$GIT_BUNDLE_REPOS/github.com/linus-berg/ATM.Npm/    bare mirror, serve this directory over HTTP
-$GIT_BUNDLE_ARCHIVE/github.com/linus-berg/ATM.Npm   last bundle applied
-```
 
-The bundle's directory relative to the input directory is the owner, and its file name is
-the repository name. Both are used unchanged for the mirror and archive paths.
+A bundle's directory, relative to the input directory, is the owner, and its file name is
+the repository; both are used as they are for the mirror and archive paths.
 
-## Behaviour
+## How it works
 
-The worker runs a pass, waits 2 seconds, and repeats. In each pass it lists every file under
-`GIT_BUNDLE_INPUT` recursively and processes them in parallel:
+It runs a pass, waits 2 seconds, and repeats. Each pass lists every file under
+`GIT_BUNDLE_INPUT` and handles them in parallel:
 
 1. Files whose name starts with `__IGNORE__` are skipped.
-2. If `<repos>/<owner>/<repository>` does not exist, it runs
-   `git clone --mirror <bundle> <repository>` in `<repos>/<owner>`.
-3. Otherwise it runs `git bundle verify <bundle>` in the mirror and, if that succeeds,
+2. If `<repos>/<owner>/<repository>` doesn't exist, `git clone --mirror <bundle> <repository>`
+   in `<repos>/<owner>`.
+3. Otherwise `git bundle verify <bundle>` in the mirror and, if that succeeds,
    `git remote update`.
-4. On success it runs `git update-server-info` in the mirror and moves the bundle to
-   `<archive>/<owner>/<file name>`, replacing an earlier archived bundle.
-5. On failure the error is logged and the bundle stays in the input directory, so it is tried
-   again on the next pass.
+4. On success, `git update-server-info`, and the bundle moves to
+   `<archive>/<owner>/<file name>`, replacing an earlier one.
+5. On failure the error is logged and the bundle stays, to be tried again on the next pass.
 
-## Configuration
+## Settings
 
-| Variable | Default | Effect |
-| :--- | :--- | :--- |
-| `GIT_BUNDLE_INPUT` | none | Directory scanned for bundles. |
-| `GIT_BUNDLE_REPOS` | none | Directory holding the bare mirrors. |
-| `GIT_BUNDLE_ARCHIVE` | none | Directory that applied bundles are moved to. |
+| Variable | Meaning |
+| :--- | :--- |
+| `GIT_BUNDLE_INPUT` | The directory scanned for bundles |
+| `GIT_BUNDLE_REPOS` | The directory of the bare mirrors |
+| `GIT_BUNDLE_ARCHIVE` | Where applied bundles are moved |
 
-All three are required. The service stops at startup with `InvalidOperationException` if any is
-unset. Use absolute paths.
+All three are required, as absolute paths; without one the tool stops at startup.
 
 ## Running
 
-The image is built from the repository root and installs `git`:
-
 ```shell
-docker build -f Backpack.GitUnpack/Dockerfile -t backpack-gitunpack .
 docker run \
   -e GIT_BUNDLE_INPUT=/git/input -e GIT_BUNDLE_REPOS=/git/repos -e GIT_BUNDLE_ARCHIVE=/git/archive \
   -v ./input:/git/input -v ./repos:/git/repos -v ./archive:/git/archive \
-  backpack-gitunpack
+  ghcr.io/linus-berg/backpack/git-unpack
 ```
 
-Locally, `dotnet run --project Backpack.GitUnpack` needs `git` on the `PATH`. Set the three
-variables yourself, because the paths in the launch profile are machine-specific.
+Locally, `dotnet run --project Backpack.GitUnpack` needs `git` on the `PATH`; set the three
+variables yourself, since the launch profile's paths are machine-specific.
 
-## Gotchas
+## Things to know
 
-- The mirror's `origin` is the path of the first bundle in the input directory, and
-  `git remote update` fetches from that path. Later bundles must arrive at the same path with
-  the same file name, and the input directory must stay mounted at the same location.
-- A file directly in `GIT_BUNDLE_INPUT` (with no owner directory) makes the whole pass fail,
-  so no bundle is applied until the file is removed.
-- Files are not checked for being complete. Copy a bundle in under a name that starts with
-  `__IGNORE__` (or write it elsewhere) and rename it when the copy is done.
-- There is no ordering or queue per repository. All bundles of a repository have the same file
-  name, so only one can wait in the input directory. Collector.Git bundles contain the full
-  history (`--all`, no prerequisites), so the newest bundle is enough to bring a mirror up to
-  date.
+- A mirror's `origin` is the path of its first bundle, and `git remote update` fetches from
+  that path: later bundles must arrive at the same path with the same name, and the input
+  directory must stay mounted at the same place.
+- A file directly in `GIT_BUNDLE_INPUT`, without an owner directory, makes the whole pass
+  fail, so nothing is applied until it's removed.
+- Files aren't checked for being complete. Copy a bundle in under a name starting with
+  `__IGNORE__` (or elsewhere) and rename it when the copy is done.
+- All bundles of a repository have the same name, so only one can wait at a time. That is
+  enough: Collector.Git's bundles contain the full history, so the newest one brings a
+  mirror up to date.
