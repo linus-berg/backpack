@@ -35,7 +35,7 @@ CI publishes an image for every service below to
 | `core/gateway` | Core.Gateway | always |
 | `collector/router` | Collector.Router | always |
 | `tracker/scheduler` | Tracker.Scheduler | for scheduled re-tracking |
-| `processor/<name>` | one per ecosystem | `npm`, `nuget`, `pypi`, `container`, `helm`, `terraform`, `huggingface`, `github-releases`, `jetbrains-ide`, `jetbrains-plugins`, `rancher` |
+| `processor/<name>` | one per ecosystem | `npm`, `nuget`, `pypi`, `container`, `helm`, `terraform`, `huggingface`, `github-releases`, `jetbrains-ide`, `jetbrains-plugins`, `rancher`, `galaxy` |
 | `collector/<name>` | one per URL scheme in use | `http` (http/https), `git`, `container` (docker/oci), `docker-archive`, `huggingface` (hf), `wget` |
 | `git-unpack` | Backpack.GitUnpack | optional tool, see its README |
 

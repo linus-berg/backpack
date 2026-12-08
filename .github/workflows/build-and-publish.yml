@@ -56,6 +56,8 @@ jobs:
             directory: Processor.Pypi
           - name: processor/helm
             directory: Processor.Helm
+          - name: processor/galaxy
+            directory: Processor.Galaxy
           - name: collector/http
             directory: Collector.Http
           - name: collector/huggingface

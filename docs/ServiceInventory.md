@@ -27,6 +27,7 @@ The ID must match the processor definition in MongoDB.
 | `container` | `processor/container` | `nginx`, `ghcr.io/owner/image` | Collector.Container | — | Lists tags with `skopeo`. |
 | `helm` | `processor/helm` | `bitnami/nginx` (Artifact Hub repo/chart) | Collector.Http (charts), Collector.Container (images) | chart dependencies | Optional `ARTIFACTHUB_API_KEY_ID`/`_SECRET`. |
 | `terraform` | `processor/terraform` | `hashicorp/aws` | Collector.Http | — | Providers only, linux/amd64. |
+| `galaxy` | `processor/galaxy` | `community.general` (Ansible collection) | Collector.Http | `dependencies` of each version | Collections only, not roles. Optional `BP_GALAXY_API_URL`. |
 | `huggingface` | `processor/huggingface` | `openai-community/gpt2` | Collector.Huggingface | — | Latest commit only. |
 | `github-releases` | `processor/github-releases` | `cli/cli` | Collector.Http | — | Config `files` (`;`-separated regexes) and `include_source`. Optional `GITHUB_API_KEY`. |
 | `rancher` | `processor/rancher` | `rancher/rancher` | Collector.Container | — | Mirrors the images in a release's image list (config `file`). Optional `GITHUB_API_KEY`. |

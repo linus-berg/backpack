@@ -50,6 +50,7 @@ updates:
       - "/Core.Gateway"
       - "/Integration.API"
       - "/Processor.Container"
+      - "/Processor.Galaxy"
       - "/Processor.Github.Releases"
       - "/Processor.Helm"
       - "/Processor.HuggingFace"

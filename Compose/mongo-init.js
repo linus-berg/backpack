@@ -71,6 +71,12 @@ db["backpack-processors"].insertMany([
     description: ''
   },
   {
+    _id: 'galaxy',
+    config: {},
+    direct_collect: false,
+    description: ''
+  },
+  {
     _id: 'maven',
     config: {
       "group": {
