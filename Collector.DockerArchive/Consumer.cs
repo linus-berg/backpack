@@ -35,11 +35,20 @@ public class Consumer : ICollector {
   public async Task Consume(ConsumeContext<ArtifactCollectRequest> context) {
     ArtifactCollectRequest request = context.Message;
     logger_.WarnIfStoragePathIgnored(request);
-    /* Every request copies the image again; force changes nothing. The
-       token stops skopeo when MassTransit's consumer timeout expires. */
+    /* An archive that is already stored is only copied again with force,
+       which only Force collect on a direct-collect artifact sends, so
+       scheduled re-tracks and validations make no registry requests for
+       it. The token stops skopeo when MassTransit's consumer timeout
+       expires. */
+    ArchiveRequest archive = new(
+      request.location,
+      request.force,
+      context.GetRetryAttempt() > 0 || context.GetRedeliveryCount() > 0 ||
+      context.ReceiveContext.Redelivered
+    );
     await pipeline_.ExecuteAsync(
-      async (state, token) => await docker_.GetArchive(state.location, token),
-      request,
+      async (state, token) => await docker_.GetArchive(state, token),
+      archive,
       context.CancellationToken
     );
   }

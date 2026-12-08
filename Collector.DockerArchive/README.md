@@ -22,19 +22,41 @@ have a port (`registry.internal:5000/team/app:1.0`).
    project and normalised like Docker does: `docker.io/nginx` (and `index.docker.io`,
    `registry-1.docker.io`) become `docker.io/library/nginx`. An invalid reference, or one
    without tag and digest, is logged as a warning and the request ends.
-2. `skopeo inspect --raw docker://<reference>` reads the manifest digest; the source
+2. If the archive's key (see [Storage layout](#storage-layout)) is already in the bucket and
+   the request doesn't have `force`, the request ends there without contacting the
+   registry (logged at Debug: `Skipped <location>: <key> is already stored`). When the
+   message is being handled again (a retry or redelivery), the delta link is written
+   first, in case an earlier attempt stored the archive and failed before its link.
+3. `skopeo inspect --raw docker://<reference>` reads the manifest digest; the source
    registry's TLS certificate is verified.
-3. `skopeo --tmpdir <work>/tmp copy --all --preserve-digests docker://<reference>
+4. `skopeo --tmpdir <work>/tmp copy --all --preserve-digests docker://<reference>
    dir:<work>/image` copies the index and every platform's manifest and blobs unchanged.
    `<work>` is a new directory below `<BP_COLLECTOR_DIRECTORY>/docker-archive/` for each
    attempt. A reference with a digest is copied by digest.
-4. skopeo's exit code is checked. The directory is then checked against the manifests:
+5. skopeo's exit code is checked. The directory is then checked against the manifests:
    every child manifest and blob must be there with the size its descriptor says.
-5. The archive is streamed to S3 while it is assembled from the directory's files; no tar
+6. The archive is streamed to S3 while it is assembled from the directory's files; no tar
    file is written to disk. A delta link is written, and the working directory is deleted.
+   If the link can't be written, `ArtifactStorageException` is thrown and the request is
+   retried; a retry within the same delivery only writes the link and doesn't copy again.
 
-`force` has no effect: every request copies the image again and overwrites the object. The
-request's `module` field is ignored.
+The request's `module` field is ignored.
+
+### Moving tags and `force`
+
+A stored archive is never compared with the registry, so scheduled re-tracks and
+validations of stored images make no registry requests (and use none of a registry's pull
+limit). The other side of this is that a tag that moves upstream, such as `latest`, stays
+at the version first collected.
+
+To refresh one, use **Force collect** on the direct-collect artifact (for example a
+`direct` artifact `docker-archive://docker.io/library/nginx:latest`). It sends the request
+with `force`, which copies the image again, replaces the archive under the same key and
+writes a new delta link, so the next transfer carries it. Only that action sends `force`;
+re-tracks, validations, adding an artifact and files routed from processors never do.
+
+Archives stored under the flat keys of earlier releases are not recognised, so each of
+those images is copied once more under its current key.
 
 ## Archive format
 
@@ -141,7 +163,8 @@ skopeo's own credential lookup applies.
 
 - With concurrency 1, a failing image holds the queue for its 21 attempts, each of which
   downloads the image again.
-- Every request downloads the image again, also when the tag has not changed upstream.
+- A moving tag such as `latest` is only refreshed by Force collect (see
+  [Moving tags and `force`](#moving-tags-and-force)).
 - RabbitMQ closes a channel whose message is not acknowledged within its
   `consumer_timeout` (30 minutes by default), which redelivers the message. Raise
   `consumer_timeout` for images that take longer to copy and upload.

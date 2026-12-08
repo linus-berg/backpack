@@ -79,7 +79,7 @@ Each collector's README has the details.
 | Collector.Http | The key doesn't exist, or the request has `force`. Existing objects are never compared with upstream, so a file that changes upstream under the same URL is not refreshed. |
 | Collector.Huggingface | The upstream ETag differs from the `x-hf-etag` metadata stored with the object. |
 | Collector.Git | Always: it fetches into its local mirror and uploads a new bundle. |
-| Collector.DockerArchive | Always; there is no existence check in S3. A tag collected again overwrites its object. |
+| Collector.DockerArchive | The archive doesn't exist, or the request has `force`, which only Force collect on a direct-collect artifact sends. Existing archives are never compared with the registry, so a moving tag such as `latest` is only refreshed by Force collect, which overwrites its object. |
 | Collector.Container | The image isn't in the target registry yet. Moving tags such as `latest` are therefore not refreshed. |
 
 ## Writing objects

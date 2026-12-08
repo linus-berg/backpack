@@ -40,21 +40,54 @@ public class Docker {
   }
 
   /// <summary>
-  ///   Copies an image and stores it as an archive in S3.
+  ///   Copies an image and stores it as an archive in S3, unless it is
+  ///   stored already and the request isn't forced. A stored archive is not
+  ///   compared with the registry, so a moving tag such as <c>latest</c> is
+  ///   only refreshed by a forced request.
   /// </summary>
-  /// <param name="location">
+  /// <param name="request">
+  ///   The delivery, with a location like
   ///   <c>docker-archive://&lt;registry&gt;/&lt;repository&gt;:&lt;tag&gt;</c>,
   ///   optionally with <c>@sha256:...</c>.
   /// </param>
   /// <param name="token">Cancels the request.</param>
   /// <returns>
   ///   A task that represents the asynchronous operation. The task result
-  ///   indicates whether the archive was stored (or the request was dropped,
-  ///   see the log).
+  ///   is true: the archive is stored and linked, or the request was
+  ///   dropped (see the log).
   /// </returns>
-  public async Task<bool> GetArchive(string location,
+  /// <exception cref="ArtifactStorageException">
+  ///   The archive or its delta link could not be stored.
+  /// </exception>
+  public async Task<bool> GetArchive(ArchiveRequest request,
                                      CancellationToken token = default) {
+    request.attempts++;
+    string location = request.location;
     if (!TryParseLocation(location, out ImageReference? reference)) {
+      return true;
+    }
+
+    string key = ArchiveKey.Encode(reference);
+    if (request.stored) {
+      /* An earlier attempt of this delivery stored the archive and failed
+         on its delta link; copying again would only cost another pull. */
+      await Link(location, reference, key);
+      return true;
+    }
+
+    if (!request.force && await fs_.Exists(key)) {
+      /* An earlier attempt or delivery may have stored the archive and then
+         failed to record its delta link; without the link it would never be
+         transferred. */
+      if (request.handled_before) {
+        await Link(location, reference, key);
+      }
+
+      logger_.LogDebug(
+        "Skipped {Location}: {Key} is already stored; Force collect copies it again",
+        location,
+        key
+      );
       return true;
     }
 
@@ -93,14 +126,30 @@ public class Docker {
         );
       }
 
-      await PushToStorage(ArchiveKey.Encode(reference), archive, reference);
-      return await fs_.CreateDeltaLink(
-               ArchiveKey.C_MODULE,
-               location,
-               storage_path: ArchiveKey.EncodeStoragePath(reference)
-             );
+      await PushToStorage(key, archive, reference);
+      request.stored = true;
+      await Link(location, reference, key);
+      return true;
     } finally {
       Delete(work);
+    }
+  }
+
+  /// <summary>
+  ///   Records the delta link of a stored archive. Throws when it can't, so
+  ///   the request is retried and the archive is not left out of transfers.
+  /// </summary>
+  private async Task Link(string location, ImageReference reference,
+                          string key) {
+    if (!await fs_.CreateDeltaLink(
+          ArchiveKey.C_MODULE,
+          location,
+          key,
+          ArchiveKey.EncodeStoragePath(reference)
+        )) {
+      throw new ArtifactStorageException(
+        $"Stored {key} but could not record its delta link; retrying"
+      );
     }
   }
 
