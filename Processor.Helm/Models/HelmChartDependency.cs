@@ -20,5 +20,5 @@ public class HelmChartDependency {
   /// <summary>
   ///   Gets or sets the Artifact Hub repository name.
   /// </summary>
-  public required string artifacthub_repository_name { get; set; }
+  public string artifacthub_repository_name { get; set; }
 }
