@@ -100,7 +100,7 @@ collectors' settings to it.
 | `ARTIFACTHUB_API_KEY_ID`, `ARTIFACTHUB_API_KEY_SECRET` | Processor.Helm | — | Optional Artifact Hub API key. |
 | `BP_GALAXY_API_URL`               | Processor.Galaxy | `https://galaxy.ansible.com/api/` | Galaxy API root. Read at startup; a value that isn't an absolute URL stops the service. |
 | `SCHEDULE_FILE`                   | Tracker.Scheduler | — | Optional schedule file; see `Tracker.Scheduler/README.md`. |
-| `GIT_BUNDLE_INPUT`, `GIT_BUNDLE_ARCHIVE`, `GIT_BUNDLE_REPOS` | Backpack.GitUnpack | — | Required by that tool only; see `Backpack.GitUnpack/README.md`. |
+| `GIT_BUNDLE_INPUT`, `GIT_BUNDLE_ARCHIVE`, `GIT_BUNDLE_REPOS`, `GIT_BUNDLE_ERROR` | Backpack.GitUnpack | — | Used by that tool only; the first three are required. See `Backpack.GitUnpack/README.md`. |
 
 `BP_API_HOST` is declared in `CoreVariables` but no service reads it.
 

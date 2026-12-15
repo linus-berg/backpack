@@ -7,7 +7,8 @@
         "DOTNET_ENVIRONMENT": "Development",
         "GIT_BUNDLE_INPUT": "/Users/ember/Development/git/input",
         "GIT_BUNDLE_ARCHIVE": "/Users/ember/Development/git/archive",
-        "GIT_BUNDLE_REPOS": "/Users/ember/Development/git/repos"
+        "GIT_BUNDLE_REPOS": "/Users/ember/Development/git/repos",
+        "GIT_BUNDLE_ERROR": "/Users/ember/Development/git/error"
       }
     }
   }
