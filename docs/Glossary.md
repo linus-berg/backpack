@@ -80,5 +80,5 @@ Terms used throughout the Backpack code and documentation.
 - **Skopeo**: The command-line tool Library.Skopeo wraps to inspect and copy container
   images (Collector.Container, Collector.DockerArchive, Processor.Container).
 - **Git bundle**: A single file containing a Git repository's objects and refs.
-  Collector.Git writes bundles for transfer; Backpack.GitUnpack applies them to
-  repositories on the other side.
+  Collector.Git writes bundles for transfer, the first in full and then what changed;
+  Backpack.GitUnpack applies them to repositories on the other side.

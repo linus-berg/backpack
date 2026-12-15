@@ -13,6 +13,10 @@ using Polly.Timeout;
 ModuleRegistration registration = new(ModuleType.COLLECTOR, typeof(Consumer));
 registration.AddEndpoint("git");
 
+/* Read here rather than on the first message, so an invalid setting stops the
+   service at startup instead of failing every request. */
+BundleSettings bundle_settings = BundleSettings.FromEnvironment();
+
 IHost host = Host.CreateDefaultBuilder(args)
                  .AddLogging(registration)
                  .ConfigureServices(
@@ -37,6 +41,8 @@ IHost host = Host.CreateDefaultBuilder(args)
                          sp.GetRequiredService<ILogger<HostCredentials>>()
                        )
                      );
+                     services.AddSingleton(bundle_settings);
+                     services.AddSingleton(TimeProvider.System);
                      services.AddSingleton<Git>();
                      services.Register(registration);
                      services.AddHostedService<Worker>();

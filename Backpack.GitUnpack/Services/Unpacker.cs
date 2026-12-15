@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 using Backpack.GitUnpack.Models;
-using Core.Kernel;
+using Core.Kernel.Git;
 
 namespace Backpack.GitUnpack.Services;
 
@@ -10,15 +10,18 @@ public class Unpacker {
      between (a copy still in progress, or a newer bundle) starts again. */
   private const int C_MAX_ATTEMPTS_ = 3;
 
+  private readonly BundleApplier applier_;
   private readonly string archive_dir_;
   private readonly string? error_dir_;
   private readonly ConcurrentDictionary<string, Failure> failures_ = new();
   private readonly string in_dir_;
   private readonly ILogger<Unpacker> logger_;
   private readonly string repo_dir_;
+  private readonly ConcurrentDictionary<string, Waiting> waiting_ = new();
+  private readonly ConcurrentDictionary<string, byte> warned_ = new();
 
-  /* TODO: This class should probably be cleaned up */
-  public Unpacker(ILogger<Unpacker> logger) {
+  public Unpacker(BundleApplier applier, ILogger<Unpacker> logger) {
+    applier_ = applier;
     logger_ = logger;
     in_dir_ = Environment.GetEnvironmentVariable("GIT_BUNDLE_INPUT") ??
               throw new InvalidOperationException("GIT_BUNDLE_INPUT not set.");
@@ -42,45 +45,56 @@ public class Unpacker {
   }
 
   public async Task<int> ProcessBundles(CancellationToken token) {
-    List<GitBundle> bundles =
-      Directory.GetFiles(in_dir_, "*", SearchOption.AllDirectories)
-               .Select(
-                 f => {
-                   string relative_path = Path.GetRelativePath(in_dir_, f);
-                   string? directory = Path.GetDirectoryName(relative_path);
-                   if (string.IsNullOrEmpty(directory)) {
-                     throw new ArgumentException(
-                       $"Could not get directory of ${relative_path}"
-                     );
-                   }
+    List<GitBundle> bundles = new();
+    foreach (string file in Directory.GetFiles(in_dir_, "*", SearchOption.AllDirectories)) {
+      if (Path.GetFileName(file).StartsWith("__IGNORE__")) {
+        continue;
+      }
 
-                   return new GitBundle(f, directory);
-                 }
-               )
-               .ToList();
+      string? owner = Path.GetDirectoryName(Path.GetRelativePath(in_dir_, file));
+      if (string.IsNullOrEmpty(owner)) {
+        if (warned_.TryAdd(file, 0)) {
+          logger_.LogWarning(
+            "Ignoring {File}: bundles go in <host>/<owner path>/ below {Input}",
+            file,
+            in_dir_
+          );
+        }
 
-    /* Forget the failures of bundles that are gone: applied, moved away or
-       deleted. */
+        continue;
+      }
+
+      bundles.Add(new GitBundle(file, owner, repo_dir_));
+    }
+
+    /* Forget what was noted about files that are gone: applied, moved away
+       or deleted. */
     HashSet<string> present = bundles.Select(b => b.filepath).ToHashSet();
-    foreach (string path in failures_.Keys) {
-      if (!present.Contains(path)) {
+    foreach (string path in failures_.Keys.Concat(waiting_.Keys).Concat(warned_.Keys)) {
+      if (!present.Contains(path) && !File.Exists(path)) {
         failures_.TryRemove(path, out _);
+        waiting_.TryRemove(path, out _);
+        warned_.TryRemove(path, out _);
       }
     }
 
+    /* The bundles of one repository one after the other, oldest first;
+       repositories in parallel. A bundle from before incremental bundles
+       has no ID and counts as the oldest. */
+    IEnumerable<List<GitBundle>> repositories =
+      bundles.GroupBy(b => b.repository_dir)
+             .Select(
+               g => g.OrderBy(b => b.id ?? "", StringComparer.Ordinal).ToList()
+             );
     await Parallel.ForEachAsync(
-      bundles,
+      repositories,
       token,
-      async (git_bundle, cancellation_token) => {
-        /* Order by To date */
-        if (Path.GetFileName(git_bundle.filepath).StartsWith("__IGNORE__")) {
-          return;
-        }
-
+      async (repository, cancellation_token) => {
         try {
-          await ProcessBundle(git_bundle, cancellation_token);
+          await ProcessRepository(repository, cancellation_token);
+        } catch (OperationCanceledException) when (cancellation_token.IsCancellationRequested) {
         } catch (Exception e) {
-          logger_.LogError(e, "Failed to apply {Arg1Filepath}", git_bundle.filepath);
+          logger_.LogError(e, "Failed to apply the bundles of {Repository}", repository[0].repository_dir);
         }
       }
     );
@@ -88,31 +102,114 @@ public class Unpacker {
     return 0;
   }
 
-  private async Task ProcessBundle(GitBundle bundle, CancellationToken token) {
+  /// <summary>
+  ///   Applies the bundles of one repository. Every bundle brings the whole
+  ///   state, and usually also what the bundles before it brought, so the
+  ///   newest is tried first: if it applies, the others are superseded. If
+  ///   it needs an earlier one, they are applied oldest first, as far as
+  ///   they go.
+  /// </summary>
+  /// <param name="bundles">The repository's bundles, oldest first.</param>
+  /// <param name="token">Cancels git.</param>
+  private async Task ProcessRepository(List<GitBundle> bundles,
+                                       CancellationToken token) {
+    GitBundle newest = bundles[^1];
+    ApplyResult? result = await ProcessBundle(newest, token);
+    if (result is ApplyResult.APPLIED or ApplyResult.SUPERSEDED) {
+      foreach (GitBundle older in bundles.SkipLast(1)) {
+        Discard(older, $"superseded by {Path.GetFileName(newest.filepath)}");
+      }
+
+      return;
+    }
+
+    if (bundles.Count == 1) {
+      return;
+    }
+
+    bool progressed = false;
+    foreach (GitBundle bundle in bundles.SkipLast(1)) {
+      ApplyResult? older = await ProcessBundle(bundle, token);
+      if (older is not (ApplyResult.APPLIED or ApplyResult.SUPERSEDED)) {
+        return;
+      }
+
+      progressed = true;
+    }
+
+    /* A damaged file stays damaged; only a bundle that was waiting can
+       apply now. */
+    if (progressed && result == ApplyResult.WAITING) {
+      await ProcessBundle(newest, token);
+    }
+  }
+
+  /// <returns>What became of the bundle, or null if its file is gone or the pass was stopped.</returns>
+  private async Task<ApplyResult?> ProcessBundle(GitBundle bundle,
+                                                 CancellationToken token) {
     /* Taken before git reads the file, so that a file still being written
        counts as changed on the next pass. */
     if (BundleState.Of(bundle.filepath) is not { } state) {
-      return;
+      return null;
     }
 
-    if (await TryApplyBundle(bundle, token)) {
-      failures_.TryRemove(bundle.filepath, out _);
-      return;
+    logger_.LogDebug("Processing: {BundleFilepath}", bundle.filepath);
+    ApplyOutcome outcome;
+    try {
+      outcome = await applier_.Apply(bundle, token);
+    } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+      /* git was stopped by the shutdown; the bundle may be fine. */
+      return null;
+    } catch (Exception e) {
+      logger_.LogError(e, "Failed to apply {Bundle}", bundle.filepath);
+      outcome = new ApplyOutcome(ApplyResult.FAILED, e.Message);
     }
 
-    /* git was stopped by the shutdown; the bundle may be fine. */
-    if (token.IsCancellationRequested) {
-      return;
+    switch (outcome.result) {
+      case ApplyResult.APPLIED:
+        failures_.TryRemove(bundle.filepath, out _);
+        waiting_.TryRemove(bundle.filepath, out _);
+        Archive(bundle);
+        logger_.LogInformation(
+          "Applied {Bundle} to {Mirror}: {Changes}",
+          bundle.filepath,
+          bundle.repository_dir,
+          outcome.message
+        );
+        break;
+      case ApplyResult.SUPERSEDED:
+        Discard(bundle, outcome.message);
+        break;
+      case ApplyResult.WAITING:
+        failures_.TryRemove(bundle.filepath, out _);
+        Waiting waiting = new(state, outcome.message);
+        /* Logged once, not on every pass. */
+        if (!waiting_.TryGetValue(bundle.filepath, out Waiting? logged) || logged != waiting) {
+          waiting_[bundle.filepath] = waiting;
+          logger_.LogWarning(
+            "Not applying {Bundle} yet: {Reason}. It stays in the input directory until it can be applied, or a newer bundle supersedes it",
+            bundle.filepath,
+            outcome.message
+          );
+        }
+
+        break;
+      case ApplyResult.FAILED:
+        waiting_.TryRemove(bundle.filepath, out _);
+        HandleFailure(bundle, state, outcome.message);
+        break;
     }
 
-    HandleFailure(bundle, state);
+    return outcome.result;
   }
 
-  private void HandleFailure(GitBundle bundle, BundleState state) {
+  private void HandleFailure(GitBundle bundle, BundleState state,
+                             string reason) {
     if (error_dir_ == null) {
       logger_.LogError(
-        "Failed to apply {Bundle}; trying again on the next pass",
-        bundle.filepath
+        "Failed to apply {Bundle}: {Reason}; trying again on the next pass",
+        bundle.filepath,
+        reason
       );
       return;
     }
@@ -126,10 +223,11 @@ public class Unpacker {
     );
     if (failure.attempts < C_MAX_ATTEMPTS_) {
       logger_.LogWarning(
-        "Failed to apply {Bundle} (attempt {Attempt} of {MaxAttempts}); trying again on the next pass",
+        "Failed to apply {Bundle} (attempt {Attempt} of {MaxAttempts}): {Reason}; trying again on the next pass",
         bundle.filepath,
         failure.attempts,
-        C_MAX_ATTEMPTS_
+        C_MAX_ATTEMPTS_,
+        reason
       );
       return;
     }
@@ -143,111 +241,57 @@ public class Unpacker {
     string destination = MoveInto(error_dir_, bundle);
     failures_.TryRemove(bundle.filepath, out _);
     logger_.LogError(
-      "Failed to apply {Bundle} {MaxAttempts} times; moved it to {Destination}. Move it back to try again",
+      "Failed to apply {Bundle} {MaxAttempts} times: {Reason}; moved it to {Destination}. Move it back to try again",
       bundle.filepath,
       C_MAX_ATTEMPTS_,
+      reason,
       destination
     );
   }
 
-  private async Task<bool> TryApplyBundle(GitBundle bundle,
-                                          CancellationToken token = default) {
-    logger_.LogInformation("Processing: {BundleFilepath}", bundle.filepath);
-    bool is_valid = await CheckIfValid(bundle, token);
-    if (!is_valid) {
-      return false;
+  /// <summary>
+  ///   Moves an applied bundle to the archive, which keeps the last applied
+  ///   bundle of each repository.
+  /// </summary>
+  private void Archive(GitBundle bundle) {
+    string destination = MoveInto(archive_dir_, bundle);
+    foreach (string file in Directory.GetFiles(Path.GetDirectoryName(destination)!)) {
+      GitBundleName.Parse(Path.GetFileName(file), out string repository, out _);
+      if (repository == bundle.repository && file != destination) {
+        TryDelete(file);
+      }
     }
-
-    bool success = false;
-    if (!Directory.Exists(bundle.repository_dir)) {
-      string dir = Path.Join(repo_dir_, bundle.owner);
-      Directory.CreateDirectory(dir);
-      success = await Bin.Execute(
-                  "git",
-                  args => {
-                    args.Add("clone");
-                    args.Add("--mirror");
-                    args.Add(bundle.filepath);
-                    args.Add(bundle.repository);
-                  },
-                  logger_,
-                  dir,
-                  token: token
-                );
-    } else {
-      /* --prune, as Collector.Git does on its side. Without it, refs deleted
-         upstream stay in the mirror, and a ref created where a deleted one
-         was (branch release replaced by release/1.0) can't be written, which
-         fails the whole update. */
-      success = await Bin.Execute(
-                  "git",
-                  args => {
-                    args.Add("remote");
-                    args.Add("update");
-                    args.Add("--prune");
-                  },
-                  logger_,
-                  bundle.repository_dir,
-                  0,
-                  token
-                );
-    }
-
-    if (success) {
-      await Cleanup(bundle);
-    }
-
-    return success;
   }
 
-  private async Task<bool> CheckIfValid(GitBundle bundle,
-                                        CancellationToken token = default) {
-    /* If initial dir does not exist, it must be valid. */
-    if (!Directory.Exists(bundle.repository_dir)) {
-      return true;
-    }
-
-    /* If incremental bundle validate bundle */
-    bool is_valid =
-      await Bin.Execute(
-        "git",
-        args => {
-          args.Add("bundle");
-          args.Add("verify");
-          args.Add(bundle.filepath);
-        },
-        logger_,
-        bundle.repository_dir,
-        0,
-        token
-      );
-    return is_valid;
-  }
-
-  private async Task Cleanup(GitBundle bundle) {
-    if (!Directory.Exists(bundle.repository_dir)) {
+  /// <summary>
+  ///   Deletes a bundle the mirror doesn't need: it already has that state
+  ///   or a newer one.
+  /// </summary>
+  private void Discard(GitBundle bundle, string reason) {
+    if (!File.Exists(bundle.filepath)) {
       return;
     }
 
-    await UpdateServerInfo(bundle);
-    MoveInto(archive_dir_, bundle);
+    failures_.TryRemove(bundle.filepath, out _);
+    waiting_.TryRemove(bundle.filepath, out _);
+    if (TryDelete(bundle.filepath)) {
+      logger_.LogInformation("Deleted {Bundle}: {Reason}", bundle.filepath, reason);
+    }
   }
 
-  private async Task UpdateServerInfo(GitBundle bundle,
-                                      CancellationToken token = default) {
-    await Bin.Execute(
-      "git",
-      args => { args.Add("update-server-info"); },
-      logger_,
-      bundle.repository_dir,
-      0,
-      token
-    );
+  private bool TryDelete(string file) {
+    try {
+      File.Delete(file);
+      return true;
+    } catch (Exception e) {
+      logger_.LogWarning(e, "Could not delete {File}", file);
+      return false;
+    }
   }
 
   /// <summary>
   ///   Moves a bundle to <c>&lt;root&gt;/&lt;owner&gt;/&lt;file name&gt;</c>,
-  ///   replacing an earlier one.
+  ///   replacing a file of that name.
   /// </summary>
   /// <returns>The bundle's new path.</returns>
   private static string MoveInto(string root, GitBundle bundle) {
@@ -276,4 +320,9 @@ public class Unpacker {
   ///   Failed attempts in a row on a bundle in the same state.
   /// </summary>
   private sealed record Failure(BundleState state, int attempts);
+
+  /// <summary>
+  ///   Why a bundle, in this state, can't be applied yet.
+  /// </summary>
+  private sealed record Waiting(BundleState state, string reason);
 }

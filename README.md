@@ -41,7 +41,7 @@ into whatever serves your developers: a registry, a package proxy, a Git server.
 | Hugging Face | `huggingface` | `openai-community/gpt2` | Every file of a model's current commit |
 | JetBrains IDEs | `jetbrains-ide` | `IIU` | Every release's Linux download |
 | JetBrains plugins | `jetbrains-plugins` | `7724` | Every build on the channels you choose |
-| Git repositories | `git` (direct collect) | `git://github.com/owner/repo` | A bundle of the whole repository, refreshed on every run |
+| Git repositories | `git` (direct collect) | `git://github.com/owner/repo` | Git bundles: the whole repository first, then what changed |
 | Single files and images | `direct` (direct collect) | `https://example.com/tool.tar.gz`, `docker-archive://docker.io/library/alpine:3.18` | The file, or the image with every platform as an OCI archive |
 
 A **filter** on an artifact (a regular expression or a semver range) limits which of its

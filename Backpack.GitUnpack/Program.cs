@@ -7,6 +7,7 @@ public static class Program {
     IHost host = Host.CreateDefaultBuilder(args)
                      .ConfigureServices(
                        services => {
+                         services.AddSingleton<BundleApplier>();
                          services.AddSingleton<Unpacker>();
                          services.AddHostedService<Worker>();
                        }

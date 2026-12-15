@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using Collector.Kernel;
 using Core.Kernel;
 using Core.Kernel.Exceptions;
+using Core.Kernel.Git;
 using Polly;
 using Polly.Registry;
 
@@ -23,6 +24,9 @@ public class Git {
   private readonly FileSystem fs_;
   private readonly ResiliencePipeline<bool> git_timeout_;
   private readonly ILogger<Git> logger_;
+  private readonly BundleSettings settings_;
+  private readonly TimeProvider time_;
+  private readonly BundleWriter writer_;
 
   /// <summary>
   ///   Initializes a new instance of the <see cref="Git" /> class.
@@ -30,15 +34,21 @@ public class Git {
   /// <param name="fs">The file system.</param>
   /// <param name="polly">The resilience pipeline provider.</param>
   /// <param name="credentials">Credentials for private git hosts.</param>
+  /// <param name="settings">How bundles are made.</param>
+  /// <param name="time">The clock bundle IDs and the bundle window go by.</param>
   /// <param name="logger">The logger.</param>
   public Git(FileSystem fs, ResiliencePipelineProvider<string> polly,
-             HostCredentials credentials, ILogger<Git> logger) {
+             HostCredentials credentials, BundleSettings settings,
+             TimeProvider time, ILogger<Git> logger) {
     fs_ = fs;
     credentials_ = credentials;
+    settings_ = settings;
+    time_ = time;
     dir_ = fs_.GetModuleDir("git", true);
     bundle_dir_ = Path.GetFullPath(Path.Join(dir_, "/tmp", "/bundles"));
     git_timeout_ = polly.GetPipeline<bool>("git-timeout");
     logger_ = logger;
+    writer_ = new BundleWriter(logger);
     ConfigureProxy();
   }
 
@@ -67,15 +77,17 @@ public class Git {
   }
 
   /// <summary>
-  ///   Mirrors a remote repository.
+  ///   Mirrors a remote repository and uploads a bundle of what changed.
   /// </summary>
   /// <param name="remote">The remote repository URL.</param>
+  /// <param name="force">Upload a full bundle, whatever was uploaded before.</param>
   /// <param name="token">The cancellation token.</param>
   /// <returns>
   ///   A task that represents the asynchronous operation. The task result indicates whether the mirroring was
   ///   successful.
   /// </returns>
-  public async Task<bool> Mirror(string remote, CancellationToken token) {
+  public async Task<bool> Mirror(string remote, bool force,
+                                 CancellationToken token) {
     Repository repository = new(remote, dir_);
 
     SemaphoreSlim repo_lock =
@@ -101,7 +113,7 @@ public class Git {
 
       if (success) {
         logger_.LogDebug("{Remote}: Creating bundle", remote);
-        await CreateIncrementalGitBundle(repository, token);
+        await CreateGitBundle(repository, force, token);
       }
 
       return success;
@@ -226,89 +238,107 @@ public class Git {
   }
 
   /// <summary>
-  ///   Creates an incremental git bundle for a repository and pushes it to storage.
+  ///   Uploads a bundle of what changed in a mirror, with a delta link. It
+  ///   is made against the state uploaded at least the bundle window ago
+  ///   (see <see cref="ShippedBundles.SelectBasis" />), so that it also
+  ///   carries what lost bundles of that time carried, and in full the first
+  ///   time or when forced. Nothing is uploaded when no bundle of the window
+  ///   could be missing anything. The upload is recorded only once it and
+  ///   its delta link are stored: a bundle that didn't make it is covered by
+  ///   the next one.
   /// </summary>
   /// <param name="repository">The repository to bundle.</param>
+  /// <param name="force">Make a full bundle.</param>
   /// <param name="token">The cancellation token.</param>
   /// <returns>A task that represents the asynchronous operation.</returns>
-  private async Task CreateIncrementalGitBundle(Repository repository,
-                                                CancellationToken token) {
+  /// <exception cref="ArtifactStorageException">The upload failed.</exception>
+  private async Task CreateGitBundle(Repository repository, bool force,
+                                     CancellationToken token) {
     string bundle_dir = Path.Join(bundle_dir_, repository.owner);
-    if (!Directory.Exists(bundle_dir)) {
-      Directory.CreateDirectory(bundle_dir);
+    Directory.CreateDirectory(bundle_dir);
+    DeleteLeftoverBundles(bundle_dir, repository.name);
+
+    ShippedBundles shipped = ShippedBundles.Load(repository.local_path, logger_);
+    (string? head, Dictionary<string, string> refs) =
+      await writer_.ReadState(repository.local_path, token);
+    DateTime now = time_.GetUtcNow().UtcDateTime;
+    GitBundleManifest? window_basis = shipped.SelectBasis(now, settings_.window);
+    GitBundleManifest? basis = force ? null : window_basis;
+    if (basis != null && shipped.AllHaveState(basis, head, refs)) {
+      logger_.LogInformation(
+        "{RepositoryRemote}: Unchanged since {Basis}, nothing to upload",
+        repository.remote,
+        basis.id
+      );
+      return;
     }
 
-    /* Get latest update from storage */
-    logger_.LogDebug(
-      "{RepositoryRemote}: Getting timestamp",
-      repository.remote
+    GitBundleManifest manifest = new(
+      GitBundleName.NextId(now, shipped.newest?.id),
+      basis?.id,
+      head,
+      refs
+    );
+    string bundle_file_path = Path.Combine(
+      bundle_dir,
+      GitBundleName.Format(repository.name, manifest.id)
     );
 
-    string bundle_file_name = repository.name;
-    string bundle_file_path = Path.Combine(bundle_dir, bundle_file_name);
+    try {
+      if (!await writer_.Write(repository.local_path, bundle_file_path, manifest, basis, token)) {
+        return;
+      }
 
-    // Create an incremental bundle
-    logger_.LogInformation(
-      "{RepositoryRemote}: Bundling ",
-      repository.remote
-    );
-    logger_.LogDebug(
-      "{RepositoryRemote}: Dirs {RepositoryLocalPath} - {RepositoryDirectory}",
-      repository.remote,
-      repository.local_path,
-      repository.directory
-    );
-
-    bool success = await Bin.Execute(
-                     "git",
-                     args => {
-                       args.Add("bundle");
-                       args.Add("create");
-                       args.Add(bundle_file_path);
-                       args.Add("--all");
-                     },
-                     logger_,
-                     repository.local_path,
-                     0,
-                     token
-                   );
-    logger_.LogDebug(
-      "{RepositoryRemote}: Bundle result {Success}",
-      repository.remote,
-      success
-    );
-    if (success) {
       logger_.LogInformation(
-        "{RepositoryRemote}: Pushing {BundleFilePath} to S3",
+        "{RepositoryRemote}: Bundled {Kind} ({Size} bytes), pushing {BundleFilePath} to S3",
         repository.remote,
+        basis == null ? "in full" : $"the changes since {basis.id}",
+        new FileInfo(bundle_file_path).Length,
         bundle_file_path
       );
-      bool uploaded = await PushToStorage(bundle_file_path);
-      if (uploaded) {
-        await fs_.CreateDeltaLink(
-          "git",
-          $"git://{Path.GetRelativePath(bundle_dir_, bundle_file_path)}"
-        );
-      } else {
+      string storage_path = await PushToStorage(bundle_file_path);
+      bool linked = await fs_.CreateDeltaLink(
+                      "git",
+                      $"git://{Path.GetRelativePath(bundle_dir_, bundle_file_path)}",
+                      storage_path
+                    );
+      if (!linked) {
         logger_.LogError(
-          "Failed to push {BundleFilePath} to storage",
-          bundle_file_path
+          "{RepositoryRemote}: Could not write the delta link of {StoragePath}; the next bundle carries its changes again",
+          repository.remote,
+          storage_path
         );
+        return;
+      }
+
+      shipped.Record(manifest, window_basis);
+    } finally {
+      DeleteBundle(bundle_file_path);
+    }
+  }
+
+  /// <summary>
+  ///   Deletes the bundles of a repository that a run before didn't get to
+  ///   delete, e.g. because the process stopped.
+  /// </summary>
+  private void DeleteLeftoverBundles(string bundle_dir, string repository) {
+    foreach (string file in Directory.GetFiles(bundle_dir)) {
+      GitBundleName.Parse(Path.GetFileName(file), out string name, out string? id);
+      if (id != null && name == repository) {
+        DeleteBundle(file);
       }
     }
+  }
 
-    /* Always delete git bundle at the end */
-    logger_.LogInformation("Deleting {BundleFilePath}", bundle_file_path);
-    if (File.Exists(bundle_file_path)) {
-      try {
-        File.Delete(bundle_file_path);
-      } catch (Exception ex) {
-        logger_.LogError(
-          ex,
-          "Could not delete {BundleFilePath}",
-          bundle_file_path
-        );
-      }
+  private void DeleteBundle(string bundle_file_path) {
+    if (!File.Exists(bundle_file_path)) {
+      return;
+    }
+
+    try {
+      File.Delete(bundle_file_path);
+    } catch (Exception ex) {
+      logger_.LogError(ex, "Could not delete {BundleFilePath}", bundle_file_path);
     }
   }
 
@@ -316,33 +346,26 @@ public class Git {
   ///   Pushes the git bundle to storage.
   /// </summary>
   /// <param name="bundle_file_path">The path to the bundle file.</param>
-  /// <returns>
-  ///   A task that represents the asynchronous operation. The task result indicates whether the upload was
-  ///   successful.
-  /// </returns>
-  private async Task<bool> PushToStorage(string bundle_file_path) {
+  /// <returns>The key it was stored at.</returns>
+  /// <exception cref="ArtifactStorageException">The upload failed.</exception>
+  private async Task<string> PushToStorage(string bundle_file_path) {
     if (!File.Exists(bundle_file_path)) {
       throw new FileNotFoundException($"{bundle_file_path} not found on disk.");
     }
 
     /* Open bundle and stream to S3 */
     logger_.LogDebug("Opening: {BundleFilePath}", bundle_file_path);
-    await using Stream stream = File.OpenRead(bundle_file_path);
     string storage_path =
       Path.Join("git", Path.GetRelativePath(bundle_dir_, bundle_file_path));
+    bool success;
+    await using (Stream stream = File.OpenRead(bundle_file_path)) {
+      success = await fs_.PutFile(storage_path, stream);
+    }
 
-    /* Try uploading to S3. */
-    bool success = await fs_.PutFile(storage_path, stream);
-    stream.Close();
-
-    /* Delete bundle file on disk */
-    File.Delete(bundle_file_path);
-
-    /* If S3 upload failed */
     if (!success) {
       throw new ArtifactStorageException($"Failed to upload {bundle_file_path}");
     }
 
-    return success;
+    return storage_path;
   }
 }

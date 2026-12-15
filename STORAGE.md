@@ -60,7 +60,7 @@ trusted sources may set one:
 
 | Collector | Key | What's stored |
 | :--- | :--- | :--- |
-| [Collector.Git](Collector.Git/README.md) | `git/<host>/<path>`, e.g. `git/github.com/dotnet/runtime` | A Git bundle of the whole repository (every ref), replaced on every run |
+| [Collector.Git](Collector.Git/README.md) | `git/<host>/<path>@<id>`, e.g. `git/github.com/dotnet/runtime@20261215T120000123Z` | Git bundles: the first one of a repository in full, later ones with the changes of the [bundle window](Collector.Git/README.md#the-bundle-window). Earlier versions stored one full bundle at `git/<host>/<path>`, replaced on every run. |
 | [Collector.DockerArchive](Collector.DockerArchive/README.md) | `docker-archive/<registry>/<repository>/<tag>.oci.tar`, e.g. `docker-archive/docker.io/library/alpine/3.18.oci.tar`; a port becomes `_<port>`, a digest `@sha256-<hex>` | An OCI image layout tarball with every platform, byte for byte as the registry serves it. Archives written before 6 December 2026 are `docker save` tarballs under `docker-archive/<host>/<reference with / → _, : → __COLON__, . → __DOT__>.tar`. |
 | [Collector.Wget](Collector.Wget/README.md) | `wget/<host>/<path>` | Website files; directory URLs become `index.html`, pages get `.html`, query strings are folded into the name |
 | [Collector.Container](Collector.Container/README.md) | — | No S3: images go to `BP_COLLECTOR_CONTAINER_REGISTRY` as `<registry>/<host><path>:<tag>`, e.g. `registry.internal:5000/docker.io/library/nginx:1.27` |
@@ -71,7 +71,7 @@ trusted sources may set one:
 | :--- | :--- | :--- |
 | Collector.Http | The key doesn't exist, or the request has `force` | A file that changes upstream under the same URL isn't refreshed. If several URLs map to one key, the first one stored wins. |
 | Collector.Huggingface | The stored `x-hf-etag` differs from upstream's ETag | Files that changed are downloaded again; the revision isn't part of the key |
-| Collector.Git | Always | Every run fetches and uploads a new bundle |
+| Collector.Git | Always fetches; uploads when the repository changed within the bundle window, in full on Force collect | Each bundle is a new object; transfer all of them |
 | Collector.DockerArchive | The archive doesn't exist, or the request has `force` | A moving tag such as `latest` is only refreshed by Force collect on its direct-collect artifact |
 | Collector.Wget | Always | Every request downloads and overwrites everything |
 | Collector.Container | The image isn't in the target registry | Moving tags aren't refreshed |
@@ -133,6 +133,6 @@ tool expects upstream URLs:
 | Files | Use them with |
 | :--- | :--- |
 | Packages (`npm/`, `pypi/`, `nuget/`, `galaxy/`, ...) | A package proxy or repository server, or the package manager's offline install. Processor.Galaxy's README has the `ansible-galaxy` commands. |
-| Git bundles (`git/`) | [Backpack.GitUnpack](Backpack.GitUnpack/README.md), which keeps bare mirrors up to date from them, or `git clone`/`git fetch` from a bundle by hand |
+| Git bundles (`git/`) | [Backpack.GitUnpack](Backpack.GitUnpack/README.md), which keeps bare mirrors up to date from them, or `git clone`/`git fetch` from a bundle by hand. Later bundles build on earlier ones: a bundle lost in transfer is covered by the next within the bundle window, after that only by a Force collect. |
 | OCI archives (`docker-archive/`) | `skopeo copy --all --preserve-digests oci-archive:<file> docker://<your registry>/<repository>:<tag>`, which copies every platform and keeps the upstream digests |
 | Images in a registry (Collector.Container) | Copy the registry's storage, or copy the images with `skopeo copy` |

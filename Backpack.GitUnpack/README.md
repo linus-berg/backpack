@@ -7,44 +7,65 @@ uses no RabbitMQ, MongoDB, Redis or S3, and serves nothing itself.
 
 | | |
 | :--- | :--- |
-| Input | The `git/` prefix of the bucket, copied with its layout |
+| Input | The bundles under the `git/` prefix of the bucket, copied with their layout |
 | Output | Bare mirrors, one per repository |
 | Image | `ghcr.io/linus-berg/backpack/git-unpack` |
 
-Collector.Git stores each bundle at `git/<host>/<owner path>/<repository>`, e.g.
-`git/github.com/linus-berg/ATM.Npm`. Copy everything below `git/` into the input directory,
-keeping that layout.
+Collector.Git stores each bundle at `git/<host>/<owner path>/<repository>@<id>`, e.g.
+`git/github.com/linus-berg/ATM.Npm@20261215T120000123Z`. Copy the bundles the delta links
+name into the input directory, keeping the layout below `git/`.
 
 ## Directories
 
 ```text
-$GIT_BUNDLE_INPUT/github.com/linus-berg/ATM.Npm     a bundle waiting to be applied
-$GIT_BUNDLE_REPOS/github.com/linus-berg/ATM.Npm/    the bare mirror; serve this over HTTP
-$GIT_BUNDLE_ARCHIVE/github.com/linus-berg/ATM.Npm   the last bundle applied
-$GIT_BUNDLE_ERROR/github.com/linus-berg/ATM.Npm     the last bundle that couldn't be applied
+$GIT_BUNDLE_INPUT/github.com/linus-berg/ATM.Npm@20261215T120000123Z    bundles waiting to be applied
+$GIT_BUNDLE_REPOS/github.com/linus-berg/ATM.Npm/                        the bare mirror; serve this over HTTP
+$GIT_BUNDLE_ARCHIVE/github.com/linus-berg/ATM.Npm@20261215T120000123Z  the last bundle applied
+$GIT_BUNDLE_ERROR/github.com/linus-berg/ATM.Npm@20261214T060000000Z    bundles that couldn't be applied
 ```
 
-A bundle's directory, relative to the input directory, is the owner, and its file name is
-the repository; both are used as they are for the mirror, archive and error paths.
+A bundle's directory, relative to the input directory, is the owner, and its file name up to
+the last `@` is the repository; both are used as they are for the mirror, archive and error
+paths.
 
 ## How it works
 
 It runs a pass, waits 2 seconds, and repeats. Each pass lists every file under
-`GIT_BUNDLE_INPUT` and handles them in parallel:
+`GIT_BUNDLE_INPUT`, skips those whose name starts with `__IGNORE__`, and handles
+repositories in parallel and the bundles of one repository one after the other.
 
-1. Files whose name starts with `__IGNORE__` are skipped.
-2. If `<repos>/<owner>/<repository>` doesn't exist, `git clone --mirror <bundle> <repository>`
-   in `<repos>/<owner>`.
-3. Otherwise `git bundle verify <bundle>` in the mirror and, if that succeeds,
-   `git remote update --prune`. Branches and tags that aren't in the bundle are deleted
-   from the mirror, as Collector.Git deletes them from its own.
-4. On success, `git update-server-info`, and the bundle moves to
-   `<archive>/<owner>/<file name>`, replacing an earlier one.
-5. On failure the error is logged and the bundle stays, to be tried again on the next pass.
-   With `GIT_BUNDLE_ERROR` set, a bundle that fails 3 passes in a row without changing is
-   moved to `<error>/<owner>/<file name>`, replacing an earlier one. A file that changes in
-   between, such as a copy still in progress, starts the count again. To try a bundle
-   again, move it back into the input directory.
+Every bundle carries the whole state of its repository, and usually also what the bundles
+before it carried (see [The bundle window](../Collector.Git/README.md#the-bundle-window)).
+So the **newest** bundle of a repository is tried first; if it applies, the older ones are
+deleted. Otherwise the bundles are applied **oldest first**, as far as they go, then the
+newest is tried again.
+
+Applying a bundle:
+
+1. If the mirror already has the state of this bundle or a newer one (the mirror's
+   `backpack.applied` config holds the ID of the last bundle applied), the bundle is deleted.
+2. If there's no mirror yet, a full bundle creates one with `git init --bare`; a bundle with
+   only the changes since an earlier one waits (see below).
+3. The bundle is checked: the commits it builds on must be in the mirror, `git bundle
+   verify` must pass, `git bundle unbundle` adds its objects, and every object the new refs
+   need must then be there.
+4. The mirror gets exactly the refs of the bundle's manifest: refs it doesn't list are
+   deleted, then the others are created or moved, each step in one transaction; then HEAD is
+   set.
+5. `git update-server-info` and `git gc --auto`, and the bundle moves to
+   `<archive>/<owner>/`, replacing the repository's previous one.
+
+Nothing in the mirror changes until step 4, so a bundle that can't be applied leaves it as
+it was:
+
+- A bundle that needs **an earlier bundle** the mirror lacks waits in the input directory,
+  logged once, until that bundle arrives, a newer bundle that covers it arrives, or a full
+  bundle (Force collect) does. It isn't moved to the error directory.
+- A bundle that **can't be applied** at all, such as a damaged or incomplete file, is logged
+  and tried again on the next pass. With `GIT_BUNDLE_ERROR` set, a bundle that fails 3
+  passes in a row without changing is moved to `<error>/<owner>/<file name>`. A file that
+  changes in between, such as a copy still in progress, starts the count again. To try a
+  bundle again, move it back into the input directory.
 
 ## Settings
 
@@ -73,14 +94,18 @@ variables yourself, since the launch profile's paths are machine-specific.
 
 ## Things to know
 
-- A mirror's `origin` is the path of its first bundle, and `git remote update` fetches from
-  that path: later bundles must arrive at the same path with the same name, and the input
-  directory must stay mounted at the same place.
-- A file directly in `GIT_BUNDLE_INPUT`, without an owner directory, makes the whole pass
-  fail, so nothing is applied until it's removed.
-- Failed attempts are counted in memory, so a restart starts every count again.
+- A new mirror needs a full bundle: the first one Collector.Git uploaded for the
+  repository, or one of a Force collect.
+- Losing bundles in transfer does no harm as long as a later bundle of the repository
+  arrives within Collector.Git's bundle window (7 days by default). After a longer gap the
+  repository waits until a Force collect's full bundle arrives.
+- Bundles from before incremental bundles, named after the repository alone, are full
+  bundles. They are applied as the oldest bundle of their repository, and deleted once the
+  mirror has applied a newer one. Mirrors made by earlier versions of this tool are updated
+  as they are.
+- Failed attempts and waiting bundles are tracked in memory, so a restart starts every
+  count again and logs each waiting bundle once more.
 - Files aren't checked for being complete. Copy a bundle in under a name starting with
   `__IGNORE__` (or elsewhere) and rename it when the copy is done.
-- All bundles of a repository have the same name, so only one can wait at a time. That is
-  enough: Collector.Git's bundles contain the full history, so the newest one brings a
-  mirror up to date.
+- A file directly in `GIT_BUNDLE_INPUT`, without an owner directory, is ignored with a
+  warning.

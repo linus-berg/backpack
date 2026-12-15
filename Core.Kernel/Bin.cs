@@ -79,4 +79,57 @@ public static class Bin {
 
     return success;
   }
+
+  /// <summary>
+  ///   Runs an external binary and returns what it wrote, for callers that
+  ///   need its output or decide themselves what a failure means. Nothing is
+  ///   logged here.
+  /// </summary>
+  /// <param name="binary">The path or name of the binary to execute.</param>
+  /// <param name="builder">An action to build the command-line arguments.</param>
+  /// <param name="wd">The working directory in which to execute the binary.</param>
+  /// <param name="std_in">Written to the process's standard input, if set.</param>
+  /// <param name="token">A cancellation token to cancel the operation.</param>
+  /// <returns>The exit code and the process's output.</returns>
+  /// <exception cref="OperationCanceledException">The token was cancelled.</exception>
+  /// <exception cref="System.ComponentModel.Win32Exception">
+  ///   The binary could not be started.
+  /// </exception>
+  public static async Task<BinResult> Run(string binary,
+                                          Action<ArgumentsBuilder> builder,
+                                          string wd = "",
+                                          string? std_in = null,
+                                          CancellationToken token = default) {
+    StringBuilder std_out = new();
+    StringBuilder std_err = new();
+    Command cmd = Cli.Wrap(binary)
+                     .WithArguments(builder)
+                     .WithWorkingDirectory(wd)
+                     .WithStandardOutputPipe(
+                       PipeTarget.ToStringBuilder(std_out)
+                     )
+                     .WithStandardErrorPipe(
+                       PipeTarget.ToStringBuilder(std_err)
+                     )
+                     .WithValidation(CommandResultValidation.None);
+    if (std_in != null) {
+      cmd = cmd.WithStandardInputPipe(PipeSource.FromString(std_in));
+    }
+
+    CommandResult result = await cmd.ExecuteAsync(token);
+    return new BinResult(result.ExitCode, std_out.ToString(), std_err.ToString());
+  }
+}
+
+/// <summary>
+///   The outcome of <see cref="Bin.Run" />.
+/// </summary>
+/// <param name="exit_code">The process's exit code.</param>
+/// <param name="std_out">What it wrote to standard output.</param>
+/// <param name="std_err">What it wrote to standard error.</param>
+public sealed record BinResult(int exit_code, string std_out, string std_err) {
+  /// <summary>
+  ///   Whether the process exited with 0.
+  /// </summary>
+  public bool success => exit_code == 0;
 }

@@ -45,12 +45,13 @@ anything when used through normal routing; see its README before relying on it.
 Which collectors a processor needs is listed in the
 [Service Inventory](ServiceInventory.md).
 
-All services are stateless except Collector.Git, which keeps its clones in
-`BP_COLLECTOR_DIRECTORY`. Give it a persistent volume, or every restart clones every
-repository again. Services can run several replicas, each taking up to the queue's
-concurrency limit (10 by default) of messages at a time. The exception is
-Tracker.Scheduler: it has no locking, so every replica would fire every schedule. Run
-exactly one.
+All services are stateless except Collector.Git, which keeps its clones, and what it
+uploaded of them, in `BP_COLLECTOR_DIRECTORY`. Give it a persistent volume, or every
+restart clones every repository again and uploads it in full. Services can run several
+replicas, each taking up to the queue's concurrency limit (10 by default) of messages at a
+time. The exceptions are Tracker.Scheduler, which has no locking, so every replica would
+fire every schedule, and Collector.Git, whose replicas would each upload their own full
+bundles. Run exactly one of each.
 
 ### Verifying images
 

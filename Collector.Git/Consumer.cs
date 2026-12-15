@@ -28,10 +28,15 @@ public class Consumer : ICollector {
   /// <inheritdoc />
   public async Task Consume(ConsumeContext<ArtifactCollectRequest> context) {
     string location = context.Message.location;
-    string module = context.Message.module;
     logger_.WarnIfStoragePathIgnored(context.Message);
     try {
-      await git_.Mirror(location, context.CancellationToken);
+      /* Force collect sends a full bundle, e.g. for a new mirror on the other
+         side, or one that missed bundles for longer than the bundle window. */
+      await git_.Mirror(
+        location,
+        context.Message.force,
+        context.CancellationToken
+      );
     } catch (Exception e) {
       logger_.LogError(
         "{Location} failed with error {Error}",

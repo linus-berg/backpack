@@ -77,7 +77,8 @@ module. The Compose seed data defines two:
 Re-tracking a direct-collect artifact sends it to its collector again, which skips what is
 already stored (Collector.Git fetches every time). **Force collect** in the GUI downloads it
 again and replaces what's stored, e.g. to refresh a moving tag (see
-[Moving tags](../Collector.DockerArchive/README.md#moving-tags-and-force)).
+[Moving tags](../Collector.DockerArchive/README.md#moving-tags-and-force)); for a Git
+repository it uploads a full bundle.
 
 ## Collectors
 

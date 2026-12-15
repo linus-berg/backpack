@@ -18,7 +18,11 @@ public static class GitTest {
     Console.WriteLine("=== Git Test ===");
 
     Git git = sp.GetRequiredService<Git>();
-    await git.Mirror("git://github.com/linus-berg/ATM.Npm", CancellationToken.None);
+    await git.Mirror(
+      "git://github.com/linus-berg/ATM.Npm",
+      false,
+      CancellationToken.None
+    );
 
     Console.WriteLine("=== Git Test Complete ===");
   }

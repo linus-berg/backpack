@@ -89,11 +89,12 @@ collectors' settings to it.
 
 | Variable                          | Read by | Default | Notes |
 |-----------------------------------|---------|---------|-------|
-| `BP_COLLECTOR_DIRECTORY`          | Collector.Git, Collector.DockerArchive | `/data/` | Local working directory; each collector uses a subdirectory (`git/`, `docker-archive/`). Use a persistent volume for Git, which keeps its clones there between runs. Collector.DockerArchive needs room for the largest image with all its platforms. |
+| `BP_COLLECTOR_DIRECTORY`          | Collector.Git, Collector.DockerArchive | `/data/` | Local working directory; each collector uses a subdirectory (`git/`, `docker-archive/`). Use a persistent volume for Git, which keeps its clones and the record of its uploaded bundles there between runs. Collector.DockerArchive needs room for the largest image with all its platforms. |
 | `BP_COLLECTOR_HTTP_DELTA`         | Collector.Http, Collector.Huggingface | `true` | Exactly `true` records delta links for newly stored files; see [Delta links](../STORAGE.md#delta-links). |
 | `BP_COLLECTOR_HTTP_MODE`          | Collector.Http | `lake` | Read but currently has no effect. |
 | `BP_COLLECTOR_CONTAINER_REGISTRY` | Collector.Container (via Library.Skopeo) | — | **Required**; read for every request, which fails if it's unset. The registry images are copied to, e.g. `registry.internal:5000`. |
 | `BP_HF_TOKEN`                     | Collector.Huggingface | — | Optional Hugging Face token, needed for gated and private models. |
+| `BP_GIT_BUNDLE_WINDOW_DAYS`       | Collector.Git | `7` | Days each Git bundle reaches back, so that one brings a mirror up to date that missed bundles for less than that; `0` for only the changes since the previous bundle. Read at startup; a value that isn't a number from 0 to 3650 stops the service. See `Collector.Git/README.md`. |
 | `BP_CREDENTIALS_FILE`             | Collector.Git | — | JSON file with per-host credentials for private repositories. See `Collector.Git/README.md`. |
 | `HTTPS_PROXY`                     | Collector.Git | — | Passed to `git` as `http.proxy`. The .NET services and `skopeo` also honour `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. |
 | `GITHUB_API_KEY`                  | Library.Github (Processor.Github.Releases, Processor.Rancher) | — | Optional GitHub token for listing releases. Without it, GitHub allows 60 requests an hour. |

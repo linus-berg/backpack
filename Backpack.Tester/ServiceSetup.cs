@@ -53,6 +53,8 @@ public static class ServiceSetup {
         sp.GetRequiredService<ILogger<HostCredentials>>()
       )
     );
+    services.AddSingleton(BundleSettings.FromEnvironment());
+    services.AddSingleton(TimeProvider.System);
     services.AddSingleton<Git>();
     services.AddSingleton<IPypi, Pypi>();
     services.AddSingleton<ITerraform, Terraform>();
